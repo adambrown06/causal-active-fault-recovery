@@ -1,48 +1,50 @@
-# Technical Brief: Causal Fault Recovery Meets Active Planning
+# Technical Brief: Causal Fault Recovery Meets Active Planning (v2)
 
 **Author:** Adam Brown (Florida Atlantic University)  
 **Target Programs:** Caltech SURF 2027 (ARCL) & NREIP  
-**Artifacts:** Reproducible Python codebase, 50-seed ablation CSVs, composite IQR benchmark figure, and 30-second side-by-side HD demo video (`results/demo.mp4`).
+**Repository:** https://github.com/adambrown06/causal-active-fault-recovery  
+**Artifacts:** Pure-Python reproducible codebase (19 passing tests), 50-seed × 5-arm ablation CSVs, 30-seed layer-selection ablation CSV, 5-arm composite IQR figure, and 20-second 3-panel HD demo (`results/demo.mp4`).
 
 ---
 
 ## 1. Problem & Research Motivation
 
-Autonomous multi-agent spacecraft and aerial formations must survive sudden actuator faults without colliding with neighboring vehicles. Recent work from Caltech ARCL has advanced two complementary capabilities in isolation:
-* **Active fault-estimation planning** (Ragan et al., *Science Robotics* 2024) uses online belief-space tree search to probe ambiguous faults safely, but assumes a **fixed low-level controller** that degrades during probing maneuvers.
-* **Causality-guided neural layer adaptation** (Taheri et al., *IEEE L-CSS* 2026) adapts only the highest-attribution internal layer of a neural controller online to recover tracking, but waits for **passive state drift** to reveal the fault.
+Autonomous multi-agent spacecraft and aerial formations must survive sudden actuator faults without colliding with neighboring vehicles. Two recent lines from Caltech ARCL solve complementary halves separately:
+* **Active fault-estimation planning** (Ragan et al., *Science Robotics* 2024) uses online belief-space tree search to probe ambiguous faults safely, but assumes a **fixed low-level controller**.
+* **Causality-guided neural layer adaptation** (Taheri et al., *IEEE L-CSS* 2026) uses offline interventional weight perturbations to select and adapt the highest-causal-leverage internal layer online, but relies on **passive state drift** to expose faults.
 
-**Hypothesis:** Coupling an outer **10 Hz active belief-space MCTS planner** with an inner **50 Hz causality-guided neural layer adapter** enables faster fault identification than passive adaptation while eliminating the safety violations caused by probing with a frozen controller.
+**Objective:** Couple a **10 Hz belief-space MCTS planner** with a **50 Hz interventional causality-guided neural layer adapter** on a **hidden-thruster** 3-agent formation benchmark (zero knowledge of which of the 4 thrusters failed), while eliminating multi-rate reference lag confounds.
 
 ---
 
 ## 2. System Formulation
 
-* **3-Agent Planar Formation (100 Hz RK4):** Three 3-DOF (`x, y, yaw`) rigid-body free-flyers track a curved Lissajous trajectory in an equilateral formation (`spacing = 1.08 m`, hard safety clearance `d_min = 0.80 m`) under a steady cross-flow disturbance and noisy pose/velocity observations. Each agent uses a redundant 4-thruster X-configuration that maintains **full rank-3 controllability even under 100% single-thruster loss**.
-* **20 Hz Discrete Bayes Fault Filter:** Tracks a 5-bin effectiveness posterior `η ∈ {1.00, 0.75, 0.50, 0.25, 0.00}` conditioned on the actual commanded thrust `u(t)`, ensuring inner-loop adaptation does not mask fault residuals from the estimator.
-* **10 Hz Belief-Space MCTS Planner:** Runs depth-4, 80-rollout UCB1 tree search over 9 probing primitives (yaw probes, diagonal thrust-axis probes, and clearance-evasion offsets) maximizing expected entropy reduction minus tracking error and a hard/soft `d_min = 0.80 m` clearance barrier. Dual-control gating automatically suppresses probing once posterior confidence exceeds `0.92` or during transient error spikes.
-* **50 Hz Causal Neural Layer Adapter:** Wraps a 3-layer MLP (`13 → 32 → 32 → 4`, trained to imitate an analytic PD+feedforward expert). Online, it computes size-normalized per-layer causal attribution from closed-loop sliding-surface residuals and belief-weighted wrench deficits, updates **only the highest-attribution layer** via a bounded rank-1 gradient step, and projects weight deltas onto an L2 ball around the nominal anchor.
+* **3-Agent Planar Formation (100 Hz RK4):** Three 3-DOF (`x, y, yaw`) rigid-body free-flyers track a curved Lissajous trajectory (`spacing = 1.08 m`, hard safety clearance `d_min = 0.80 m`) under steady cross-flow disturbance and noisy observations. Each agent uses a redundant 4-thruster X-configuration that retains **full rank-3 controllability even at 100% single-thruster loss**.
+* **20 Hz Hidden-Thruster Bayes Filter:** Tracks 13 joint modes (`Nominal` + `T0..T3 × {65%, 35%, 0%}` effectiveness) conditioned on actual commanded thrust `u(t)`.
+* **10 Hz Belief-Space MCTS Planner:** Depth-3, 60-rollout UCB1 search (`49.6 ms` p95) outputting **only a probing offset `[dx, dy, dpsi]`** applied onto the **live 50 Hz formation reference** (verified lag-free via bit-for-bit regression test).
+* **50 Hz Offline-Perturbation Causal Layer Adapter:** Offline weight interventions `do(W_l ← W_l + δ)` at matched L2 norm calibrate per-layer closed-loop causal leverage (`Layer 1 = 0.0907`, `Layer 2 = 0.0379`, `Layer 3 = 0.1059`; per-thruster winners `T0 → Layer 1`, `T1–T3 → Layer 3`). Online, only the selected layer is updated via bounded rank-1 gradient steps with L2-ball projection.
 
 ---
 
-## 3. Quantitative Results (50 Randomized Seeds, 30%–100% Loss)
+## 3. Quantitative Results (50 Seeds × 5 Arms, Hidden Thruster T0–T3, 30%–100% Loss)
 
-| Ablation | Median Time-to-ID | ID Rate | Formation RMSE (med.) | Worst Min Clearance | Violations (`<0.80 m`) | Recovery Rate | Planner p95 | Controller p95 |
+| Ablation | Median ID Time | Formation RMSE (med.) | Agent 1 RMSE (med.) | Worst Min Clearance | Violations (`<0.80 m`) | Recovery Rate | Planner p95 | Controller p95 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Nominal | 1.45 s | 94% | 0.078 m | 0.82 m | 0 | 96.0% | — | 0.20 ms |
-| Passive Adaptive | 0.35 s | 100% | **0.009 m** | **0.91 m** | **0** | **100.0%** | — | 0.71 ms |
-| Active Only | 0.28 s | 98% | 0.088 m | 0.75 m | 11 | 56.0% | 102.1 ms | 0.20 ms |
-| **Integrated (Ours)** | **0.21 s** | **100%** | 0.034 m | **0.91 m** | **0** | **100.0%** | **95.5 ms** | **0.69 ms** |
+| Nominal | 0.51 s | 0.064 m | 0.111 m | 0.82 m | 0 | 98.0% | — | 0.40 ms |
+| Passive Adaptive | 0.38 s | **0.010 m** | **0.011 m** | **0.91 m** | **0** | **100.0%** | — | 0.89 ms |
+| Random Probing | **0.19 s** | 0.014 m | 0.020 m | **0.91 m** | **0** | **100.0%** | 0.3 ms | 0.86 ms |
+| Active Only | 0.27 s | 0.065 m | 0.112 m | 0.78 m | 6 | 84.0% | 66.9 ms | 0.40 ms |
+| **Integrated (Ours)** | 0.20 s | 0.016 m | 0.025 m | **0.91 m** | **0** | **100.0%** | **49.6 ms** | **0.86 ms** |
 
-**Key Takeaways:**
-1. **Coupling prevents probing-induced collisions:** Probing with frozen weights (`Active Only`) causes **11/50 clearance breaches** and **56% recovery**. Coupling with causal layer adaptation (`Integrated`) achieves **0/50 breaches**, **100% recovery**, and **2.6× lower RMSE**.
-2. **Real-time fastest fault ID:** `Integrated` reaches **`0.21 s`** median time-to-ID (**6.9× faster than Nominal**, **1.7× faster than Passive Adaptive**) within both `100 ms` (planner) and `20 ms` (controller) budgets.
-3. **Dual-control Pareto insight:** `Integrated` trades a small probing excursion (`0.034 m` vs. `0.009 m` RMSE) for **40% faster fault identification**, exposing the exact probing-vs-tracking frontier for future continuous 6-DOF extensions.
+**Key Takeaways & Honest Scope Boundaries:**
+1. **Coupling eliminates probing-induced violations:** Even with zero 10 Hz reference lag, `Active Only` breaches `d_min = 0.80 m` in **6/50 trials** (`84%` recovery). Coupling with causal adaptation (`Integrated`) achieves **0/50 breaches**, **100% recovery**, and **4.1× lower RMSE** (`0.016 m` vs. `0.065 m`).
+2. **Real-time hidden-thruster localization:** `Integrated` localizes the failed thruster in **`0.20 s`** (**2.6× faster than Nominal**, **1.9× faster than Passive Adaptive**) within half of the 100 ms planner budget (`49.6 ms` p95).
+3. **Transparent negative/neutral findings:** Under strong steady disturbance (`1.77 N`), `Random Probing` matches `Integrated`, and across a 30-seed layer ablation all 4 layer-selection modes converge near the `0.010 m` sensor noise floor (`0.015–0.017 m` RMSE), with `interventional_causal` running fastest (`0.69 ms` p95). Extending to low-excitation 6-DOF orbital station-keeping is the direct SURF 2027 next step.
 
 ---
 
 ## 4. Resume Bullet Points (Ready to Copy)
 
-* **Coupled Active Fault-Estimation & Causal Adaptive Control for Multi-Agent Formations (Python, NumPy, SciPy):**
-  * Architected a closed-loop multi-rate autonomy stack pairing a **10 Hz belief-space MCTS probing planner** (`95.5 ms` p95) with a **50 Hz causality-guided neural layer adapter** (`0.69 ms` p95) and a **20 Hz discrete Bayes filter** on a 100 Hz RK4 3-agent rigid-body formation simulator.
-  * Validated across a **200-episode (50-seed × 4-ablation) benchmark** spanning 30%–100% single-thruster loss, achieving **0.21 s median fault identification** (6.9× faster than nominal, 1.7× faster than passive adaptation), **100% recovery**, and **0/50 safety clearance violations** (eliminating 11/50 breaches observed in active-only probing).
+* **Coupled Active Fault-Estimation & Interventional Causal Adaptive Control for Multi-Agent Formations (Python, NumPy, SciPy):**
+  * Built a lag-free multi-rate autonomy stack coupling a **10 Hz 13-mode belief-space MCTS planner** (`49.6 ms` p95) with a **20 Hz hidden-thruster Bayes filter** and a **50 Hz offline-perturbation causal neural layer adapter** (`0.86 ms` p95) on a 100 Hz RK4 3-agent rigid-body simulator.
+  * Validated across a **250-episode (50-seed × 5-arm) hidden-thruster benchmark** and a **120-episode layer-selection ablation** (19 unit/regression tests), localizing unknown thruster failures in **`0.20 s`** median (**2.6× faster than nominal**, **1.9× faster than passive adaptation**) with **100% recovery**, **0/50 safety clearance violations** (eliminating 6/50 probing-induced breaches in active-only control), and **4.1× lower formation RMSE**.

@@ -1,4 +1,4 @@
-"""Phase 2 verification tests: discrete Bayes fault filter and causal layer adaptation."""
+"""Phase 2 verification tests: 13-mode hidden-thruster Bayes filter & interventional causal adapter."""
 
 from __future__ import annotations
 
@@ -6,58 +6,55 @@ import time
 import numpy as np
 import pytest
 
-from control.causal_adapter import CausalAdapterConfig, CausalLayerAdapter
+from control.causal_adapter import LAYER_SELECTION_MODES, CausalAdapterConfig, CausalLayerAdapter
+from control.causal_attribution import DEFAULT_ATTRIBUTION_PATH, load_causal_attribution
 from control.mlp_controller import MLPController
 from control.train_nominal_mlp import DEFAULT_WEIGHTS_PATH
 from env.dynamics import AgentParams, rk4_step
-from env.faults import EFFECTIVENESS_BINS, FaultSpec
+from env.faults import FAULT_HYPOTHESES, N_HYPOTHESES, FaultSpec
 from env.simulator import MultiAgentEnv, NoiseConfig
 from planner.belief_filter import (
     BeliefFilterConfig,
     FaultBeliefFilter,
     bayes_update_from_transition,
-    belief_entropy,
     build_transition_matrix,
 )
 
 
-def test_belief_filter_identifies_fault_faster_under_excitation() -> None:
+@pytest.mark.parametrize("hidden_thruster", [0, 1, 2, 3])
+def test_hidden_thruster_belief_filter_localizes_each_thruster(hidden_thruster: int) -> None:
     params = AgentParams()
-    fault = FaultSpec(agent_idx=0, thruster_idx=0, onset_time=0.0, loss_fraction=0.75)  # eta=0.25 (bin 3)
-    rng = np.random.default_rng(7)
+    fault = FaultSpec(agent_idx=0, thruster_idx=hidden_thruster, onset_time=0.0, loss_fraction=0.80)
+    rng = np.random.default_rng(7 + hidden_thruster)
 
-    def run_excitation(u_amp: float, steps: int = 25) -> tuple[float, float]:
-        bf = FaultBeliefFilter(agent_idx=0, thruster_idx=0, params=params)
-        state = np.zeros(6, dtype=np.float64)
-        eta = np.array([fault.effectiveness, 1.0, 1.0, 1.0], dtype=np.float64)
-        bf.update(state, np.zeros(4))
-        for _ in range(steps):
-            u = np.array([u_amp, 0.2, -0.2, 0.2], dtype=np.float64)
-            # 5 physics steps at 100 Hz = 0.05 s (20 Hz filter)
-            for _ in range(5):
-                state = rk4_step(state, u, eta, 0.01, params=params)
-            obs = state.copy()
-            obs[3:5] += rng.normal(0.0, 0.015, size=2)
-            obs[5] += rng.normal(0.0, 0.012)
-            bf.update(obs, u)
-        return float(bf.belief[fault.true_bin_index]), bf.entropy
+    bf = FaultBeliefFilter(agent_idx=0, params=params)
+    state = np.zeros(6, dtype=np.float64)
+    eta = fault.effectiveness_vector
+    bf.update(state, np.zeros(4))
 
-    prob_passive, ent_passive = run_excitation(u_amp=0.15)
-    prob_probed, ent_probed = run_excitation(u_amp=3.5)
+    # Multi-axis excitation across all 4 thrusters
+    for k in range(25):
+        u = np.array([2.5 * np.sin(0.5 * k + 0.3), 2.5 * np.cos(0.4 * k), -2.2 * np.sin(0.7 * k), 2.0], dtype=np.float64)
+        for _ in range(5):
+            state = rk4_step(state, u, eta, 0.01, params=params)
+        obs = state.copy()
+        obs[3:5] += rng.normal(0.0, 0.015, size=2)
+        obs[5] += rng.normal(0.0, 0.012)
+        bf.update(obs, u)
 
-    assert prob_probed > 0.90, f"Expected >0.90 posterior under excitation, got {prob_probed:.3f}"
-    assert ent_probed < ent_passive, (
-        f"Expected probing to lower entropy: probed={ent_probed:.3f} vs passive={ent_passive:.3f}"
+    assert bf.localized_thruster == hidden_thruster, (
+        f"Failed to localize hidden thruster T{hidden_thruster}: got T{bf.localized_thruster}, margs={bf.thruster_marginals}"
     )
+    assert bf.thruster_prob(hidden_thruster) > 0.90
 
 
-def test_belief_filter_batch_update_shape_for_mcts() -> None:
+def test_belief_filter_batch_update_shape_13_modes() -> None:
     params = AgentParams()
     cfg = BeliefFilterConfig()
-    T = build_transition_matrix(len(EFFECTIVENESS_BINS), cfg.stay_prob)
+    T = build_transition_matrix(N_HYPOTHESES, cfg.stay_prob)
 
-    batch = 80
-    beliefs = np.full((batch, 5), 0.2, dtype=np.float64)
+    batch = 60
+    beliefs = np.full((batch, N_HYPOTHESES), 1.0 / N_HYPOTHESES, dtype=np.float64)
     prev_states = np.zeros((batch, 6), dtype=np.float64)
     u_cmds = np.ones((batch, 4), dtype=np.float64) * 2.0
     curr_states = rk4_step(prev_states, u_cmds, np.ones((batch, 4)), cfg.dt, params=params)
@@ -67,99 +64,91 @@ def test_belief_filter_batch_update_shape_for_mcts() -> None:
         prev_state=prev_states,
         u_cmd=u_cmds,
         curr_state=curr_states,
-        thruster_idx=0,
         params=params,
         alloc_matrix=params.allocation_matrix,
         cfg=cfg,
         transition_matrix=T,
+        hypotheses=FAULT_HYPOTHESES,
     )
-    assert post.shape == (batch, 5)
+    assert post.shape == (batch, N_HYPOTHESES)
     assert np.allclose(np.sum(post, axis=-1), 1.0, atol=1e-6)
-    # Nominal bin (0) should gain the most posterior mass
     assert np.all(np.argmax(post, axis=-1) == 0)
 
 
-def _eval_single_fault_episode(
-    loss_fraction: float,
-    enable_adaptation: bool,
-    use_belief: bool,
-    seed: int = 10,
-) -> tuple[float, float, float]:
-    fault = FaultSpec(agent_idx=0, thruster_idx=0, onset_time=2.0, loss_fraction=loss_fraction)
-    env = MultiAgentEnv(dt=0.01, noise=NoiseConfig(), fault=fault, seed=seed)
-    obs = env.reset(seed=seed, fault=fault)
-
-    mlp_nom = MLPController.load(DEFAULT_WEIGHTS_PATH)
-    mlp_adapt = MLPController.load(DEFAULT_WEIGHTS_PATH)
-    adapter = CausalLayerAdapter(mlp_adapt, cfg=CausalAdapterConfig())
-    bf = FaultBeliefFilter(agent_idx=0, thruster_idx=0)
-    bf.reset()
-
-    n_steps = int(12.0 / env.dt)
-    u = np.zeros((3, 4), dtype=np.float64)
-    u_accum = np.zeros(4, dtype=np.float64)
-    u_count = 0
-    post_fault_err = []
-    clearances = []
-    latencies_ms = []
-    max_ent = float(np.log(len(EFFECTIVENESS_BINS)))
-
-    for step_idx in range(n_steps):
-        # 20 Hz belief filter update (every 5 physics steps)
-        if step_idx % 5 == 0:
-            u_avg = u_accum / max(u_count, 1)
-            bf.update(obs[0], u_avg)
-            u_accum[:] = 0.0
-            u_count = 0
-
-        # 50 Hz control update (every 2 physics steps)
-        if step_idx % 2 == 0:
-            ref_states, ref_acc = env.get_reference()
-            # Healthy agents 1 & 2 run frozen nominal MLP
-            u[1:] = mlp_nom.compute_action(obs[1:], ref_states[1:], ref_acc[1:])
-
-            eta_est = bf.effectiveness_vector() if use_belief else None
-            conf = float(np.clip(1.0 - bf.entropy / max_ent, 0.0, 1.0)) if use_belief else 0.0
-
-            t0 = time.perf_counter()
-            u[0], _ = adapter.compute_action_and_adapt(
-                state=obs[0],
-                ref_state=ref_states[0],
-                ref_acc=ref_acc[0],
-                eta_est=eta_est,
-                belief_confidence=conf,
-                enable_adaptation=enable_adaptation,
-            )
-            latencies_ms.append((time.perf_counter() - t0) * 1000.0)
-
-        u_accum += u[0]
-        u_count += 1
-        obs, info = env.step(u)
-        clearances.append(info.min_clearance)
-        if info.t >= fault.onset_time:
-            post_fault_err.append(info.tracking_errors[0])
-
-    # Verify weight L2 ball guardrail was never breached
-    for l in range(3):
-        dw = np.linalg.norm(mlp_adapt.weights[l] - mlp_adapt.nominal_weights[l])
-        assert dw <= adapter.cfg.max_weight_delta + 1e-6
-
-    rmse = float(np.sqrt(np.mean(np.asarray(post_fault_err) ** 2)))
-    return rmse, float(np.min(clearances)), float(np.percentile(latencies_ms, 95))
+def test_interventional_causal_attribution_profile_valid() -> None:
+    prof = load_causal_attribution(DEFAULT_ATTRIBUTION_PATH)
+    assert prof["method"] == "offline_interventional_weight_perturbation"
+    assert len(prof["overall_causal_scores"]) == 3
+    assert prof["selected_layer"] in (0, 1, 2)
+    assert len(prof["selected_layer_per_thruster"]) == 4
 
 
 @pytest.mark.parametrize("loss_fraction", [0.50, 0.75, 1.00])
-def test_causal_adapter_recovers_better_than_nominal(loss_fraction: float) -> None:
-    nom_rmse, _, _ = _eval_single_fault_episode(
-        loss_fraction=loss_fraction, enable_adaptation=False, use_belief=False, seed=11
-    )
-    adapt_rmse, adapt_clr, adapt_p95_ms = _eval_single_fault_episode(
-        loss_fraction=loss_fraction, enable_adaptation=True, use_belief=True, seed=11
-    )
+def test_interventional_causal_adapter_beats_nominal(loss_fraction: float) -> None:
+    fault = FaultSpec(agent_idx=0, thruster_idx=2, onset_time=2.0, loss_fraction=loss_fraction)
 
-    assert adapt_rmse < nom_rmse * 0.75, (
-        f"Expected causal adapter to significantly beat nominal at {int(loss_fraction*100)}% loss: "
-        f"nom={nom_rmse:.4f} m, adapt={adapt_rmse:.4f} m"
-    )
-    assert adapt_clr > 0.80, f"Clearance breached during adapted recovery: {adapt_clr:.3f} m"
-    assert adapt_p95_ms < 5.0, f"50 Hz causal controller exceeded latency budget: {adapt_p95_ms:.3f} ms"
+    def eval_ep(enable_adapt: bool) -> tuple[float, float, float]:
+        env = MultiAgentEnv(dt=0.01, noise=NoiseConfig(), fault=fault, seed=11)
+        obs = env.reset(seed=11, fault=fault)
+        mlp_nom = MLPController.load(DEFAULT_WEIGHTS_PATH)
+        mlp_a0 = MLPController.load(DEFAULT_WEIGHTS_PATH)
+        adapter = CausalLayerAdapter(mlp_a0, cfg=CausalAdapterConfig(selection_mode="interventional_causal"))
+        bf = FaultBeliefFilter(agent_idx=0)
+        bf.reset()
+
+        u = np.zeros((3, 4), dtype=np.float64)
+        u_acc = np.zeros(4, dtype=np.float64)
+        u_cnt = 0
+        errs, clrs, lats = [], [], []
+        max_ent = float(np.log(5.0))
+
+        for k in range(int(12.0 / env.dt)):
+            if k % 5 == 0:
+                bf.update(obs[0], u_acc / max(u_cnt, 1))
+                u_acc[:] = 0.0
+                u_cnt = 0
+            if k % 2 == 0:
+                rs, ra = env.get_reference()
+                u[1:] = mlp_nom.compute_action(obs[1:], rs[1:], ra[1:])
+                conf = float(np.clip(1.0 - bf.thruster_entropy / max_ent, 0.0, 1.0))
+                t0 = time.perf_counter()
+                u[0], _ = adapter.compute_action_and_adapt(
+                    obs[0],
+                    rs[0],
+                    ra[0],
+                    eta_est=bf.effectiveness_vector(),
+                    belief_confidence=conf,
+                    localized_thruster=bf.localized_thruster,
+                    enable_adaptation=enable_adapt,
+                )
+                lats.append((time.perf_counter() - t0) * 1000.0)
+            u_acc += u[0]
+            u_cnt += 1
+            obs, info = env.step(u)
+            clrs.append(info.min_clearance)
+            if info.t >= fault.onset_time:
+                errs.append(info.tracking_errors[0])
+
+        for l in range(3):
+            dw = np.linalg.norm(mlp_a0.weights[l] - mlp_a0.nominal_weights[l])
+            assert dw <= adapter.cfg.max_weight_delta + 1e-6
+
+        return float(np.sqrt(np.mean(np.asarray(errs) ** 2))), float(np.min(clrs)), float(np.percentile(lats, 95))
+
+    nom_rmse, _, _ = eval_ep(False)
+    adapt_rmse, adapt_clr, adapt_p95 = eval_ep(True)
+    assert adapt_rmse < nom_rmse * 0.65
+    assert adapt_clr > 0.80
+    assert adapt_p95 < 5.0
+
+
+def test_all_layer_selection_modes_execute_cleanly() -> None:
+    mlp = MLPController.load(DEFAULT_WEIGHTS_PATH)
+    s = np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    r = np.array([0.4, -0.3, 0.1, 0.0, 0.0, 0.0])
+    for mode in LAYER_SELECTION_MODES:
+        mlp.reset_to_nominal()
+        ad = CausalLayerAdapter(mlp, cfg=CausalAdapterConfig(selection_mode=mode))
+        u, diag = ad.compute_action_and_adapt(s, r, localized_thruster=1, enable_adaptation=True)
+        assert u.shape == (4,)
+        assert diag.adapted

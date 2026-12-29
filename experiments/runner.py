@@ -1,4 +1,12 @@
-"""Closed-loop multi-rate episode runner coupling 10 Hz MCTS, 20 Hz Bayes filter, 50 Hz causal MLP, and 100 Hz plant."""
+"""Closed-loop multi-rate episode runner (lag-free 50 Hz ref + hidden-thruster localization).
+
+Architecture & rates:
+  - 100 Hz Plant:   3-agent planar rigid-body RK4 dynamics (`env/simulator.py`)
+  -  50 Hz Control: Causal MLP layer adapter (`control/causal_adapter.py`) receiving LIVE 50 Hz ref
+  -  20 Hz Filter:  13-mode hidden-thruster Bayes filter (`planner/belief_filter.py`)
+  -  10 Hz Planner: Belief-space MCTS or Random Probing outputting ONLY a [dx, dy, dpsi] offset
+                    applied on top of the LIVE 50 Hz reference (zero 10 Hz staircase lag).
+"""
 
 from __future__ import annotations
 
@@ -10,50 +18,55 @@ from control.causal_adapter import CausalAdapterConfig, CausalLayerAdapter
 from control.mlp_controller import MLPController
 from control.train_nominal_mlp import DEFAULT_WEIGHTS_PATH
 from env.dynamics import AgentParams
-from env.faults import EFFECTIVENESS_BINS, FaultSpec, sample_fault
+from env.faults import FaultSpec, sample_fault
 from env.formation import FormationConfig, formation_reference
 from env.simulator import MultiAgentEnv, NoiseConfig
-from planner.active_mcts import ActiveMCTSPlanner, MCTSConfig
+from planner.active_mcts import (
+    ActiveMCTSPlanner,
+    MCTSConfig,
+    RandomProbingPlanner,
+    apply_probing_offset,
+)
 from planner.belief_filter import BeliefFilterConfig, FaultBeliefFilter
 
 
-ABLATION_MODES = ("nominal", "passive_adaptive", "active_only", "integrated")
+ABLATION_MODES = ("nominal", "passive_adaptive", "random_probing", "active_only", "integrated")
 
 
 @dataclass
 class EpisodeMetrics:
-    """Quantitative metrics for a single randomized trial."""
+    """Quantitative metrics for a single randomized hidden-thruster trial."""
 
     seed: int
     ablation: str
+    fault_thruster_idx: int
     fault_onset_s: float
     fault_loss_fraction: float
-    true_bin_idx: int
-    time_to_id_s: float
-    identified: bool
-    formation_rmse_m: float
-    agent0_rmse_m: float
-    final_3s_err_m: float
-    min_clearance_m: float
-    clearance_violation: bool
-    recovered: bool
+    time_to_id_s: float           # Time until true thruster marginal P(T_true) > 0.90
+    identified: bool              # Whether P(T_true) > 0.90 within post-fault window
+    formation_rmse_m: float       # 3-agent RMSE over 15 s post-fault window
+    agent0_rmse_m: float          # Faulted agent RMSE over 15 s post-fault window
+    final_3s_err_m: float         # Faulted agent RMSE over final 3 s
+    min_clearance_m: float        # Worst inter-agent clearance across episode
+    clearance_violation: bool     # Any step < d_min (0.80 m)
+    recovered: bool               # final_3s_err <= 0.25 m AND zero clearance violations
     planner_p95_ms: float
     controller_p95_ms: float
 
 
 @dataclass
 class EpisodeTrace:
-    """Full time-series trace for plotting and side-by-side MP4 video rendering."""
+    """Full time-series trace for plotting and video rendering."""
 
     metrics: EpisodeMetrics
     times: np.ndarray               # (T,)
     states: np.ndarray              # (T, 3, 6) true states
-    ref_states: np.ndarray          # (T, 3, 6) nominal formation references
-    probing_refs: np.ndarray        # (T, 6) planner reference for Agent 0
-    beliefs: np.ndarray             # (T, 5) posterior over effectiveness bins
+    ref_states: np.ndarray          # (T, 3, 6) live nominal references
+    probing_refs: np.ndarray        # (T, 6) live ref + probing offset for Agent 0
+    thruster_marginals: np.ndarray  # (T, 5) [P(Nom), P(T0), P(T1), P(T2), P(T3)]
     min_clearances: np.ndarray      # (T,)
     tracking_errors: np.ndarray     # (T, 3)
-    selected_layers: np.ndarray     # (T,) -1 if not adapted
+    selected_layers: np.ndarray     # (T,)
     probing_active: np.ndarray      # (T,) bool
 
 
@@ -68,15 +81,14 @@ def _horizon_refs(t: float, depth: int, dt_plan: float, cfg: FormationConfig) ->
 
 
 def sample_seed_fault(seed: int) -> FaultSpec:
-    """Deterministic fault draw for a given trial seed so all 4 ablations face identical faults."""
+    """Deterministic hidden-thruster fault draw so all 5 arms face identical faults."""
     rng = np.random.default_rng(10000 + seed)
     return sample_fault(
         rng,
         agent_idx=0,
-        thruster_idx=0,
+        thruster_idx=None,  # Randomly sample T0..T3 (hidden from filter and planner)
         onset_range=(2.5, 4.5),
         loss_range=(0.30, 1.00),
-        snap_to_bins=False,
     )
 
 
@@ -93,12 +105,13 @@ def run_episode(
     belief_cfg: BeliefFilterConfig | None = None,
     weights_path=DEFAULT_WEIGHTS_PATH,
 ) -> EpisodeMetrics | EpisodeTrace:
-    """Execute one closed-loop episode under the specified ablation mode."""
+    """Execute one closed-loop episode under one of the 5 ablation arms."""
     if ablation not in ABLATION_MODES:
         raise ValueError(f"Unknown ablation '{ablation}'. Must be one of {ABLATION_MODES}.")
 
     use_mcts = ablation in ("active_only", "integrated")
-    use_adapt = ablation in ("passive_adaptive", "integrated")
+    use_random_probe = ablation == "random_probing"
+    use_adapt = ablation in ("passive_adaptive", "random_probing", "integrated")
 
     params = params or AgentParams()
     formation = formation or FormationConfig()
@@ -124,25 +137,30 @@ def run_episode(
     mlp_nom = MLPController.load(weights_path, params=params)
     mlp_a0 = MLPController.load(weights_path, params=params)
     adapter = CausalLayerAdapter(mlp_a0, cfg=adapter_cfg, params=params)
-    bf = FaultBeliefFilter(agent_idx=0, thruster_idx=fault.thruster_idx, params=params, cfg=belief_cfg)
+
+    # Hidden-thruster 13-mode Bayes filter (never receives fault.thruster_idx)
+    bf = FaultBeliefFilter(agent_idx=0, params=params, cfg=belief_cfg)
     bf.reset()
-    planner = ActiveMCTSPlanner(
+
+    mcts_planner = ActiveMCTSPlanner(
         agent_idx=0,
-        thruster_idx=fault.thruster_idx,
         params=params,
         mcts_cfg=mcts_cfg,
         belief_cfg=belief_cfg,
         seed=seed + 500,
     )
+    rand_planner = RandomProbingPlanner(agent_idx=0, mcts_cfg=mcts_cfg, seed=seed + 700)
 
     u = np.zeros((3, 4), dtype=np.float64)
     u_accum = np.zeros(4, dtype=np.float64)
     u_count = 0
-    active_ref_0: np.ndarray | None = None
+
+    # Key fix: store ONLY the [dx, dy, dpsi] probing offset at 10 Hz, applied to LIVE 50 Hz ref
+    active_offset = np.zeros(3, dtype=np.float64)
     probing_flag = False
     last_selected_layer = -1
 
-    max_ent = float(np.log(len(EFFECTIVENESS_BINS)))
+    max_thr_ent = float(np.log(5.0))
     time_to_id = post_fault_window
     identified = False
 
@@ -158,7 +176,7 @@ def run_episode(
         tr_states = np.zeros((n_steps, 3, 6), dtype=np.float64)
         tr_refs = np.zeros((n_steps, 3, 6), dtype=np.float64)
         tr_probes = np.zeros((n_steps, 6), dtype=np.float64)
-        tr_beliefs = np.zeros((n_steps, len(EFFECTIVENESS_BINS)), dtype=np.float64)
+        tr_margs = np.zeros((n_steps, 5), dtype=np.float64)
         tr_clrs = np.zeros(n_steps, dtype=np.float64)
         tr_errs = np.zeros((n_steps, 3), dtype=np.float64)
         tr_layers = np.full(n_steps, -1, dtype=np.int32)
@@ -172,28 +190,34 @@ def run_episode(
             u_accum[:] = 0.0
             u_count = 0
             if (not identified) and env.t >= fault.onset_time:
-                if bf.belief[fault.true_bin_idx if hasattr(fault, "true_bin_idx") else fault.true_bin_index] > 0.90:
+                if bf.thruster_prob(fault.thruster_idx) > 0.90:
                     time_to_id = float(env.t - fault.onset_time)
                     identified = True
 
-        # 10 Hz Active Belief-Space MCTS outer planner (every 10 physics steps)
-        if use_mcts and step_idx % 10 == 0:
+        # 10 Hz Outer Planner (every 10 physics steps) -> outputs probing OFFSET only
+        if (use_mcts or use_random_probe) and step_idx % 10 == 0:
             ref_s_h, ref_a_h = _horizon_refs(env.t, mcts_cfg.depth, mcts_cfg.dt_plan, formation)
             t0 = time.perf_counter()
-            plan_res = planner.plan(obs, bf.belief, ref_s_h, ref_a_h)
+            if use_mcts:
+                plan_res = mcts_planner.plan(obs, bf.belief, ref_s_h, ref_a_h)
+            else:
+                plan_res = rand_planner.plan(obs, bf.belief, ref_s_h, ref_a_h)
             planner_lat_ms.append((time.perf_counter() - t0) * 1000.0)
-            active_ref_0 = plan_res.ref_state
+            active_offset = plan_res.probing_offset
             probing_flag = plan_res.probing_active
 
-        # 50 Hz Inner Control Loop (every 2 physics steps)
+        # 50 Hz Inner Control Loop (every 2 physics steps) -> ALWAYS uses LIVE 50 Hz reference
         if step_idx % 2 == 0:
             ref_states, ref_acc = env.get_reference()
-            # Healthy agents 1 & 2 track nominal formation with frozen MLP
             u[1:] = mlp_nom.compute_action(obs[1:], ref_states[1:], ref_acc[1:])
 
-            ref_0 = active_ref_0 if (use_mcts and active_ref_0 is not None) else ref_states[0]
+            ref_0 = (
+                apply_probing_offset(ref_states[0], active_offset)
+                if (use_mcts or use_random_probe)
+                else ref_states[0]
+            )
             eta_est = bf.effectiveness_vector()
-            conf = float(np.clip(1.0 - bf.entropy / max_ent, 0.0, 1.0))
+            conf = float(np.clip(1.0 - bf.thruster_entropy / max_thr_ent, 0.0, 1.0))
 
             t0 = time.perf_counter()
             u[0], diag = adapter.compute_action_and_adapt(
@@ -202,6 +226,7 @@ def run_episode(
                 ref_acc=ref_acc[0],
                 eta_est=eta_est,
                 belief_confidence=conf,
+                localized_thruster=bf.localized_thruster,
                 enable_adaptation=use_adapt,
             )
             ctrl_lat_ms.append((time.perf_counter() - t0) * 1000.0)
@@ -226,14 +251,18 @@ def run_episode(
             tr_times[step_idx] = info.t
             tr_states[step_idx] = env.states
             tr_refs[step_idx] = ref_now
-            tr_probes[step_idx] = active_ref_0 if (use_mcts and active_ref_0 is not None) else ref_now[0]
-            tr_beliefs[step_idx] = bf.belief
+            tr_probes[step_idx] = (
+                apply_probing_offset(ref_now[0], active_offset)
+                if (use_mcts or use_random_probe)
+                else ref_now[0]
+            )
+            tr_margs[step_idx] = bf.thruster_marginals
             tr_clrs[step_idx] = info.min_clearance
             tr_errs[step_idx] = info.tracking_errors
             tr_layers[step_idx] = last_selected_layer
             tr_probing[step_idx] = probing_flag
 
-    sq_arr = np.asarray(post_fault_sq_err, dtype=np.float64)  # (T_post, 3)
+    sq_arr = np.asarray(post_fault_sq_err, dtype=np.float64)
     formation_rmse = float(np.sqrt(np.mean(sq_arr)))
     agent0_rmse = float(np.sqrt(np.mean(sq_arr[:, 0])))
     final_err = float(np.sqrt(np.mean(np.asarray(final_3s_err, dtype=np.float64) ** 2)))
@@ -242,9 +271,9 @@ def run_episode(
     metrics = EpisodeMetrics(
         seed=seed,
         ablation=ablation,
+        fault_thruster_idx=fault.thruster_idx,
         fault_onset_s=fault.onset_time,
         fault_loss_fraction=fault.loss_fraction,
-        true_bin_idx=fault.true_bin_index,
         time_to_id_s=time_to_id,
         identified=identified,
         formation_rmse_m=formation_rmse,
@@ -266,7 +295,7 @@ def run_episode(
         states=tr_states,
         ref_states=tr_refs,
         probing_refs=tr_probes,
-        beliefs=tr_beliefs,
+        thruster_marginals=tr_margs,
         min_clearances=tr_clrs,
         tracking_errors=tr_errs,
         selected_layers=tr_layers,

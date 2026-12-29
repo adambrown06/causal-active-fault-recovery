@@ -110,7 +110,7 @@ def main() -> None:
 
     rows.sort(key=lambda r: (ABLATION_MODES.index(r.ablation), r.seed))
     elapsed = time.perf_counter() - t0
-    print(f"Completed {len(rows)} episodes ({args.n_seeds} seeds x 4 ablations) in {elapsed:.1f}s")
+    print(f"Completed {len(rows)} episodes ({args.n_seeds} seeds x {len(ABLATION_MODES)} ablations) in {elapsed:.1f}s")
 
     # Write per-trial CSV
     trials_csv = out_dir / f"ablation_trials_{args.n_seeds}seeds.csv"
