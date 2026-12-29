@@ -15,40 +15,44 @@ This repository implements and benchmarks a **lag-free, closed-loop multi-rate a
 
 ---
 
-## Architecture
+## Architecture & Internal Design
 
-```
-                      b(k) (20 Hz 13-mode Bayes Posterior)
-    ┌─────────────────────────◄──────────────────────────┐
-    │                                                    │
-┌───▼───────────────────────────┐            ┌───────────┴──────────────┐
-│  Active Tree Planner (10 Hz)  │            │    Fault Belief Filter   │
-│  Belief MCTS + d_min barrier  │            │  13-mode hidden thruster │
-└───┬───────────────────────────┘            └───────────▲──────────────┘
-    │ [dx, dy, dpsi] offset on LIVE 50 Hz ref            │ y(t) (noisy pose/vel)
-┌───▼───────────────────────────┐    u(t)    ┌───────────┴──────────────┐
-│  Causal Neural Control (50 Hz)├───────────►│  3-Agent Plant (100 Hz)  │
-│  Offline interventional layer │            │  4-thruster X-rig (RK4)  │
-│  Rank-1 update + L2 ball clip │◄ ─ ─ ─ ─ ─ ┤  Hidden T0..T3 fault     │
-└───────────────────────────────┘  state e(t)└──────────────────────────┘
-```
+![Coupled Multi-Rate Architecture Overview](results/architecture_overview.png)
+
+![Inside Each Module: Detective, Strategist, and Adaptive Pilot](results/mechanism_internals.png)
 
 See [docs/ARCHITECTURE_AND_CHANGES.md](docs/ARCHITECTURE_AND_CHANGES.md) for a plain-English trace of every layer and the v2 scientific audit changelog.
 
 ---
 
-## 50-Seed × 5-Arm Ablation Benchmark (Hidden Thruster T0–T3, 30%–100% Loss)
+## Two-Regime 50-Seed × 5-Arm Benchmarks (Hidden Thruster T0–T3, 30%–100% Loss)
+
+We evaluate all 5 arms across the exact same 50 randomized hidden-thruster seeds (zero 10 Hz reference lag) in **two complementary physical regimes**:
+
+### Regime 1 — Orbital Station-Keeping (Zero Wind, Tight `0.92 m` Spacing, `d_min = 0.80 m`)
+*Where Active Belief-Space MCTS earns its compute: passive flying stays blind, and blind random probing hits neighbors.*
+
+| Ablation | Median ID Time | ID Rate | Formation RMSE (med.) | Agent 1 RMSE (med.) | Violations (`<0.80 m`) | Recovery Rate | Planner p95 | Controller p95 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Nominal** (Fixed + Frozen) | >15.00 s | 18% | 0.013 m | 0.016 m | 1* | 98.0% | — | 0.37 ms |
+| **Passive Adaptive** (Fixed + Causal) | >15.00 s | 38% | **0.009 m** | **0.004 m** | 1* | 98.0% | — | 0.84 ms |
+| **Random Probing** (Rand + Causal) | 0.26 s | 100% | 0.019 m | 0.030 m | **5** | 90.0% | 0.3 ms | 0.81 ms |
+| **Active Only** (MCTS + Frozen) | 0.40 s | 100% | 0.016 m | 0.024 m | 1* | 98.0% | 66.7 ms | 0.37 ms |
+| **Integrated (Ours)** (MCTS + Causal) | **0.20 s** | **100%** | 0.017 m | 0.027 m | **1*** | **98.0%** | **62.5 ms** | **0.83 ms** |
+
+*\*1 shared seed (`0.75 m`) starts below `0.80 m` from initial spawn jitter across all 5 arms; `Integrated` incurs **0 probing-induced violations** vs. **4** for `Random Probing`, while localizing hidden faults **>75× faster than Passive (`0.20 s` vs. `>15 s`)**, **2× faster than Active Only (`0.40 s`)**, and **23% faster than Random Probing (`0.26 s`)**.*
+
+### Regime 2 — High-Disturbance Agile Flight (`1.77 N` Cross-Flow, `1.08 m` Spacing)
+*Where Causal Neural Adaptation earns its keep: probing with a frozen controller (`Active Only`) causes real safety breaches.*
 
 ![50-Seed x 5-Arm Ablation Benchmark Composite](results/benchmark_composite.png)
-
-All 5 arms were evaluated on the exact same 50 randomized seeds (random hidden thruster `T0..T3`, onset `t_f ∈ [2.5, 4.5] s`, loss `∈ [30%, 100%]`, 15 s post-fault window, **zero 10 Hz reference lag**):
 
 | Ablation | Median ID Time | ID Rate | Formation RMSE (med.) | Agent 1 RMSE (med.) | Worst Min Clearance | Violations (`<0.80 m`) | Recovery Rate | Planner p95 | Controller p95 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Nominal** (Fixed + Frozen) | 0.51 s | 100% | 0.064 m | 0.111 m | 0.82 m | 0 | 98.0% | — | 0.40 ms |
 | **Passive Adaptive** (Fixed + Causal) | 0.38 s | 100% | **0.010 m** | **0.011 m** | **0.91 m** | **0** | **100.0%** | — | 0.89 ms |
 | **Random Probing** (Rand + Causal) | **0.19 s** | 100% | 0.014 m | 0.020 m | **0.91 m** | **0** | **100.0%** | 0.3 ms | 0.86 ms |
-| **Active Only** (MCTS + Frozen) | 0.27 s | 100% | 0.065 m | 0.112 m | 0.78 m | 6 | 84.0% | 66.9 ms | 0.40 ms |
+| **Active Only** (MCTS + Frozen) | 0.27 s | 100% | 0.065 m | 0.112 m | 0.78 m | **6** | 84.0% | 66.9 ms | 0.40 ms |
 | **Integrated (Ours)** (MCTS + Causal) | 0.20 s | **100%** | 0.016 m | 0.025 m | **0.91 m** | **0** | **100.0%** | **49.6 ms** | **0.86 ms** |
 
 ### Layer-Selection Strategy Ablation (30 Seeds, Integrated Loop)

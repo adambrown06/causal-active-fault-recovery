@@ -1,0 +1,49 @@
+{
+  "method": "offline_interventional_weight_perturbation",
+  "perturbation_norm": 0.25,
+  "n_perturbations_per_fault": 12,
+  "overall_ace_traj": [
+    0.03809,
+    0.01281,
+    0.03491
+  ],
+  "overall_best_rmse_gain": [
+    0.03642,
+    0.01603,
+    0.04499
+  ],
+  "overall_causal_scores": [
+    0.11094,
+    0.04487,
+    0.12489
+  ],
+  "selected_layer": 2,
+  "selected_layer_per_thruster": [
+    0,
+    0,
+    0,
+    2
+  ],
+  "per_thruster_scores": {
+    "T0": [
+      0.10631,
+      0.03106,
+      0.08977
+    ],
+    "T1": [
+      0.09278,
+      0.05083,
+      0.07291
+    ],
+    "T2": [
+      0.09629,
+      0.03992,
+      0.07219
+    ],
+    "T3": [
+      0.14836,
+      0.05768,
+      0.26469
+    ]
+  }
+}
