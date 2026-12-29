@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "causal-active-fault-recovery"
+version = "0.1.0"
+description = "Coupled Active Belief-Space Planning and Causality-Guided Neural Layer Adaptation for Multi-Agent Fault Recovery"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=2.0.0",
+    "scipy>=1.13.0",
+    "matplotlib>=3.9.0",
+    "imageio>=2.34.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
