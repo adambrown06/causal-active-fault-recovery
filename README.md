@@ -2,7 +2,7 @@
 
 **Coupled Online Belief-Space Tree Planning (10 Hz) and Causality-Guided Neural Layer Adaptation (50 Hz) for Resilient Multi-Agent Formation Control**
 
-![Side-by-side split-screen demo: Nominal frozen MLP vs. Integrated Active MCTS + Causal Layer Adaptation](results/demo_preview.gif)
+![3-panel demo on Seed 11 (90.7% thruster loss): Nominal (4.05 s ID) vs. Active Only (0.77 m safety breach) vs. Integrated (0.35 s ID, 1.01 m safe, 0.049 m RMSE)](results/demo_preview.gif)
 
 ## Motivation & Research Gap
 
@@ -77,7 +77,7 @@ python -m experiments.run_ablations --n-seeds 50 --workers 6
 # 4. Regenerate the publication-style composite benchmark figure
 python -m experiments.plot_results
 
-# 5. Render the 30-second side-by-side HD MP4 demo + README preview GIF
+# 5. Render the 20-second 3-panel HD highlight reel (Seed 11) + README preview GIF
 python -m experiments.render_demo
 ```
 
