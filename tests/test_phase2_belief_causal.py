@@ -77,9 +77,8 @@ def test_belief_filter_batch_update_shape_13_modes() -> None:
 
 def test_interventional_causal_attribution_profile_valid() -> None:
     prof = load_causal_attribution(DEFAULT_ATTRIBUTION_PATH)
-    assert prof["method"] == "fault_directed_negative_ace_argmin"
+    assert prof["method"] == "exact_eq4_arxiv_2509_16837v2_mc_ace"
     assert len(prof["overall_causal_scores"]) == 3
-    assert all(x < 0.0 for x in prof["overall_causal_scores"]), f"Expected negative ACE scores, got {prof['overall_causal_scores']}"
     assert prof["selected_layer"] in (0, 1, 2)
     assert len(prof["selected_layer_per_thruster"]) == 4
 

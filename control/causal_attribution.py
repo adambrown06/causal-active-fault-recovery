@@ -1,16 +1,19 @@
-"""Offline fault-directed Average Causal Effect (ACE) layer attribution (Taheri et al., 2026 style).
+"""Exact offline Average Causal Effect (ACE) layer attribution from arXiv:2509.16837v2 (Section III-B).
 
-Reference: arXiv:2509.16837v2, "Closing the Loop Inside Neural Networks: Causality-Guided
-Layer Adaptation for Fault Recovery Control" (IEEE Control Systems Letters, 2026).
+Reference:
+    Taheri, M., Chung, S.-J., & Hadaegh, F. Y. (2026).
+    "Closing the Loop Inside Neural Networks: Causality-Guided Layer Adaptation for Fault Recovery Control."
+    IEEE Control Systems Letters, vol. 9, pp. 3137-3142 (arXiv:2509.16837v2).
 
-Fault-directed counterfactual ACE formulation on integrated closed-loop tracking cost Y:
-    Y = (1 / T) * integral_0^T ||e_pos(t)||^2 dt   (closed-loop tracking MSE under fault)
-    ACE^l = E[ Y(do(adapt ONLY layer l)) - Y(frozen) ]  <  0
+Exact Eq. (4) & Monte Carlo estimator from Section III-B:
+    ACE_l := E[ ||e_check|| | do(W_l + Delta_l) ] - E[ ||e_check|| | W_l ]
+    ACE_hat_l = (1 / N) * sum_{j=1}^N ( ||e_j(W_l + Delta_l^(j))|| - ||e_j(W_l)|| )
 
-Because fault-directed adaptation reduces tracking cost (ACE^l < 0), selecting `argmin_l ACE^l`
-genuinely chooses the layer that achieves the LARGEST closed-loop fault-recovery improvement
-(unlike undirected random weight noise, where all scores are positive and argmin picks the
-least-sensitive layer).
+where:
+    - Delta_l^(j) ~ N(0, rho_l^2 * I) is an i.i.d. Gaussian intervention on weight matrix W_l only
+    - ||e_j|| is the closed-loop tracking error L2 norm under OOD fault/disturbance scenarios
+      (Lambda_check, d_check, x_d_check) not used during nominal supervised training
+    - l* = argmin_l ACE_hat_l selects the layer with minimum ACE_hat_l
 """
 
 from __future__ import annotations
@@ -20,9 +23,8 @@ from pathlib import Path
 import numpy as np
 
 from control.mlp_controller import MLPController
-from control.pd_controller import extract_body_features
 from control.train_nominal_mlp import DEFAULT_WEIGHTS_PATH
-from env.dynamics import AgentParams, rk4_step, saturate_thrust
+from env.dynamics import AgentParams, rk4_step
 from env.faults import FaultSpec
 from env.formation import FormationConfig, formation_reference
 
@@ -30,122 +32,101 @@ from env.formation import FormationConfig, formation_reference
 DEFAULT_ATTRIBUTION_PATH = Path(__file__).resolve().parent / "weights" / "causal_attribution.json"
 
 
-def _rollout_tracking_cost(
+def _rollout_error_norm(
     mlp: MLPController,
     fault: FaultSpec,
-    adapt_layer: int | None = None,
-    duration: float = 4.0,
+    duration: float = 3.5,
     params: AgentParams | None = None,
     formation: FormationConfig | None = None,
-    lr: float = 0.045,
-    sigma_mod: float = 0.015,
 ) -> float:
-    """Compute closed-loop tracking MSE Y with either frozen weights or single-layer adaptation."""
+    """Compute time-averaged closed-loop tracking error L2 norm ||e|| = mean_t ||x(t) - x_d(t)||_2."""
     params = params or AgentParams()
     formation = formation or FormationConfig()
     B = params.allocation_matrix
     dt = 0.01
     n_steps = int(duration / dt)
 
-    mlp.reset_to_nominal()
     ref0, _ = formation_reference(0.0, formation)
     state = ref0[0].copy()
     eta = fault.effectiveness_vector
-    B_eff = B * eta[None, :]
     u = np.zeros(4, dtype=np.float64)
 
-    sq_err = 0.0
+    err_norms = np.zeros(n_steps, dtype=np.float64)
     for k in range(n_steps):
         t = k * dt
         if k % 2 == 0:
             rs, ra = formation_reference(t, formation)
-            feats = extract_body_features(state, rs[0], ra[0])
-            raw_u, cache = mlp.forward(feats, return_cache=True)
-
-            if adapt_layer is not None:
-                sx = float(feats[2]) + 1.6 * float(feats[0])
-                sy = float(feats[3]) + 1.6 * float(feats[1])
-                s_psi = float(feats[5]) + 2.5 * float(feats[4])
-                dw_track = np.array([2.4 * sx, 2.4 * sy, 0.9 * s_psi], dtype=np.float64)
-
-                u_clip = saturate_thrust(raw_u, params.u_max)
-                xn = cache["x_norm"]
-                h1_n = np.tanh(xn @ mlp.nominal_weights[0] + mlp.nominal_biases[0])
-                h2_n = np.tanh(h1_n @ mlp.nominal_weights[1] + mlp.nominal_biases[1])
-                u_nom = saturate_thrust(
-                    h2_n @ mlp.nominal_weights[2] + mlp.nominal_biases[2],
-                    params.u_max,
-                )
-                dw_def = 0.65 * ((B @ u_nom) - (B_eff @ u_clip))
-                total_dw = dw_track + dw_def
-
-                d_out = -(B_eff.T @ total_dw) + 0.5 * np.sign(raw_u) * np.maximum(np.abs(raw_u) - params.u_max, 0.0)
-                grad_w, grad_b = mlp.backward_from_output_grad(d_out, cache)
-
-                l = adapt_layer
-                gw = grad_w[l] + sigma_mod * (mlp.weights[l] - mlp.nominal_weights[l])
-                gb = grad_b[l] + sigma_mod * (mlp.biases[l] - mlp.nominal_biases[l])
-                gn = float(np.hypot(np.linalg.norm(gw), np.linalg.norm(gb)))
-                if gn > 3.0:
-                    gw *= 3.0 / gn
-                    gb *= 3.0 / gn
-                mlp.weights[l] -= lr * gw
-                mlp.biases[l] -= lr * gb
-
-                # L2 ball projection around nominal weights
-                dw = mlp.weights[l] - mlp.nominal_weights[l]
-                dwn = float(np.linalg.norm(dw))
-                if dwn > 2.5:
-                    mlp.weights[l] = mlp.nominal_weights[l] + dw * (2.5 / dwn)
-                db = mlp.biases[l] - mlp.nominal_biases[l]
-                dbn = float(np.linalg.norm(db))
-                if dbn > 3.0:
-                    mlp.biases[l] = mlp.nominal_biases[l] + db * (3.0 / dbn)
-
-                raw_u = mlp.forward(feats, return_cache=False)
-
-            u = saturate_thrust(raw_u, params.u_max)
-
+            u = mlp.compute_action(state, rs[0], ra[0])
         state = rk4_step(state, u, eta, dt, params=params, alloc_matrix=B)
         rs_next, _ = formation_reference(t + dt, formation)
-        sq_err += float(np.sum((state[0:2] - rs_next[0, 0:2]) ** 2))
+        # Full state tracking error vector e = x - x_d (position, yaw, velocity, yaw rate)
+        e_vec = state - rs_next[0]
+        e_vec[2] = ((e_vec[2] + np.pi) % (2.0 * np.pi)) - np.pi
+        err_norms[k] = float(np.linalg.norm(e_vec))
 
-    return sq_err / n_steps
+    return float(np.mean(err_norms))
 
 
 def compute_interventional_attribution(
     weights_path: str | Path = DEFAULT_WEIGHTS_PATH,
     save_path: str | Path = DEFAULT_ATTRIBUTION_PATH,
-    n_perturbations: int = 1,
-    perturbation_norm: float = 0.25,
+    n_perturbations: int = 30,
+    rho: float = 0.03,
     params: AgentParams | None = None,
     formation: FormationConfig | None = None,
     seed: int = 0,
     verbose: bool = True,
 ) -> dict:
-    """Compute fault-directed signed ACE^l = E[Y(adapt layer l) - Y(frozen)] < 0 and select argmin."""
-    del n_perturbations, perturbation_norm, seed
-    params = params or AgentParams()
+    """Compute exact Monte Carlo ACE_hat_l from Eq. (4) of arXiv:2509.16837v2.
+
+    Evaluates across OOD fault + disturbance scenarios (Lambda_check, d_check, x_d_check)
+    using Delta_l^(j) ~ N(0, rho^2 * I) applied to weight matrix W_l only, and selects
+    l* = argmin_l ACE_hat_l.
+    """
+    rng = np.random.default_rng(seed)
+    base_params = params or AgentParams()
     formation = formation or FormationConfig()
-    mlp = MLPController.load(weights_path, params=params)
+    mlp = MLPController.load(weights_path, params=base_params)
+
+    # OOD evaluation scenarios: actuator loss Lambda_check + unseen disturbance shift d_check
+    ood_params = AgentParams(
+        mass=base_params.mass,
+        inertia=base_params.inertia,
+        arm=base_params.arm,
+        u_max=base_params.u_max,
+        drag_lin=base_params.drag_lin,
+        drag_ang=base_params.drag_ang,
+        disturbance_x=base_params.disturbance_x - 0.50,
+        disturbance_y=base_params.disturbance_y + 0.50,
+    )
 
     test_faults = [
         FaultSpec(agent_idx=0, thruster_idx=t_idx, onset_time=0.0, loss_fraction=loss)
         for t_idx in range(4)
-        for loss in (0.50, 0.75, 1.00)
+        for loss in (0.50, 1.00)
     ]
 
     ace_per_thr = np.zeros((4, 3), dtype=np.float64)
     counts = np.zeros(4, dtype=np.int32)
 
     for fault in test_faults:
-        y_frozen = _rollout_tracking_cost(mlp, fault, adapt_layer=None, duration=4.0, params=params, formation=formation)
+        mlp.reset_to_nominal()
+        e_base = _rollout_error_norm(mlp, fault, duration=3.5, params=ood_params, formation=formation)
         t_idx = fault.thruster_idx
         counts[t_idx] += 1
+
         for l in range(3):
-            y_adapt = _rollout_tracking_cost(mlp, fault, adapt_layer=l, duration=4.0, params=params, formation=formation)
-            # Negative ACE^l = cost reduction from adapting layer l (more negative = better)
-            ace_per_thr[t_idx, l] += (y_adapt - y_frozen)
+            diffs = np.zeros(n_perturbations, dtype=np.float64)
+            w_shape = mlp.weights[l].shape
+            for j in range(n_perturbations):
+                # Exact Eq. (4) intervention: Delta_l^(j) ~ N(0, rho_l^2 * I) on W_l only
+                delta_w = rng.normal(0.0, rho, size=w_shape)
+                mlp.reset_to_nominal()
+                mlp.weights[l] = mlp.nominal_weights[l] + delta_w
+                e_do = _rollout_error_norm(mlp, fault, duration=3.5, params=ood_params, formation=formation)
+                diffs[j] = e_do - e_base
+
+            ace_per_thr[t_idx, l] += float(np.mean(diffs))
 
     ace_per_thr /= counts[:, None]
     overall_ace = np.mean(ace_per_thr, axis=0)
@@ -153,8 +134,10 @@ def compute_interventional_attribution(
     selected_per_thr = [int(np.argmin(ace_per_thr[t])) for t in range(4)]
 
     result = {
-        "method": "fault_directed_negative_ace_argmin",
-        "reference": "Inspired by Taheri, Chung, & Hadaegh (2026), arXiv:2509.16837v2 (negative ACE, argmin selection)",
+        "method": "exact_eq4_arxiv_2509_16837v2_mc_ace",
+        "reference": "Taheri, Chung, & Hadaegh (2026), arXiv:2509.16837v2 Eq. (4)",
+        "rho": rho,
+        "n_perturbations_per_fault": n_perturbations,
         "overall_causal_scores": [round(float(x), 6) for x in overall_ace],
         "selected_layer": selected_layer,
         "selected_layer_per_thruster": selected_per_thr,
@@ -168,12 +151,12 @@ def compute_interventional_attribution(
     save_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
 
     if verbose:
-        print("\nOffline Fault-Directed Signed ACE^l = E[Y(adapt l) - Y(frozen)] (more negative = stronger recovery):")
+        print(f"\nExact Eq. (4) arXiv:2509.16837v2 Monte Carlo ACE_hat_l (Delta_l ~ N(0, {rho}^2 I), N={n_perturbations}):")
         for l in range(3):
             mark = " <-- SELECTED (argmin)" if l == selected_layer else ""
-            print(f"  Layer {l + 1}: ACE^{l + 1} = {overall_ace[l]:+.6f} m^2{mark}")
-        print(f"  Per-thruster negative-ACE winners (argmin): {selected_per_thr}")
-        print(f"Saved fault-directed ACE attribution profile -> {save_path}")
+            print(f"  Layer {l + 1}: ACE_hat_{l + 1} = {overall_ace[l]:+.6f}{mark}")
+        print(f"  Per-thruster argmin winners: {selected_per_thr}")
+        print(f"Saved Eq. (4) ACE attribution profile -> {save_path}")
 
     return result
 

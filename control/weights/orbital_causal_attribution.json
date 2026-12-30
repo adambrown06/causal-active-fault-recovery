@@ -1,38 +1,40 @@
 {
-  "method": "fault_directed_negative_ace_argmin",
-  "reference": "Inspired by Taheri, Chung, & Hadaegh (2026), arXiv:2509.16837v2 (negative ACE, argmin selection)",
+  "method": "exact_eq4_arxiv_2509_16837v2_mc_ace",
+  "reference": "Taheri, Chung, & Hadaegh (2026), arXiv:2509.16837v2 Eq. (4)",
+  "rho": 0.03,
+  "n_perturbations_per_fault": 30,
   "overall_causal_scores": [
-    -3.9e-05,
-    -3.8e-05,
-    -3.8e-05
+    0.170052,
+    0.13839,
+    0.176735
   ],
-  "selected_layer": 0,
+  "selected_layer": 1,
   "selected_layer_per_thruster": [
+    1,
     0,
-    0,
-    0,
+    1,
     0
   ],
   "per_thruster_scores": {
     "T0": [
-      -3.7e-05,
-      -3.6e-05,
-      -3.6e-05
+      0.181405,
+      0.01437,
+      0.01551
     ],
     "T1": [
-      -3.7e-05,
-      -3.7e-05,
-      -3.7e-05
+      0.07872,
+      0.089713,
+      0.143733
     ],
     "T2": [
-      -4.1e-05,
-      -4e-05,
-      -4.1e-05
+      0.02783,
+      0.01052,
+      0.042497
     ],
     "T3": [
-      -4e-05,
-      -3.9e-05,
-      -4e-05
+      0.392255,
+      0.438955,
+      0.505201
     ]
   }
 }
