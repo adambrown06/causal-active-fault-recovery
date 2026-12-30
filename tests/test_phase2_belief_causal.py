@@ -77,7 +77,7 @@ def test_belief_filter_batch_update_shape_13_modes() -> None:
 
 def test_interventional_causal_attribution_profile_valid() -> None:
     prof = load_causal_attribution(DEFAULT_ATTRIBUTION_PATH)
-    assert prof["method"] == "monte_carlo_average_causal_effect_tracking_cost"
+    assert prof["method"] == "signed_monte_carlo_average_causal_effect_argmin"
     assert len(prof["overall_causal_scores"]) == 3
     assert prof["selected_layer"] in (0, 1, 2)
     assert len(prof["selected_layer_per_thruster"]) == 4

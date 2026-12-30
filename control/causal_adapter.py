@@ -41,6 +41,7 @@ class CausalAdapterConfig:
     belief_deficit_gain: float = 0.65  # Composite model-deficit weight when belief is confident
     deadzone: float = 0.035        # Residual deadzone to ignore nominal sensor noise
     leak_rate: float = 0.002       # Gentle pull toward nominal weights inside deadzone
+    sigma_mod: float = 0.015       # Lyapunov sigma-modification damping on active weight updates
     max_grad_norm: float = 3.0     # Per-step gradient norm clip
     max_weight_delta: float = 2.5  # L2 ball radius around nominal layer weights
     max_bias_delta: float = 3.0    # L2 ball radius around nominal layer biases
@@ -261,10 +262,13 @@ class CausalLayerAdapter:
         )
 
         # Scale per-layer lr slightly when updating all 3 layers to keep step budget comparable
+        # Apply Lyapunov sigma-modification damping: dW = -lr * (grad + sigma_mod * (W - W_nom))
         lr_eff = self.cfg.lr / np.sqrt(len(layers))
+        sig = self.cfg.sigma_mod
         max_delta = 0.0
         for l in layers:
-            gw, gb = grad_w[l], grad_b[l]
+            gw = grad_w[l] + sig * (self.mlp.weights[l] - self.mlp.nominal_weights[l])
+            gb = grad_b[l] + sig * (self.mlp.biases[l] - self.mlp.nominal_biases[l])
             gnorm = float(np.hypot(np.linalg.norm(gw), np.linalg.norm(gb)))
             if gnorm > self.cfg.max_grad_norm:
                 scale = self.cfg.max_grad_norm / gnorm

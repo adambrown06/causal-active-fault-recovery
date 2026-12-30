@@ -1,15 +1,15 @@
-"""Offline Average Causal Effect (ACE) layer attribution following Taheri, Chung, & Hadaegh (2026).
+"""Offline signed Average Causal Effect (ACE) layer attribution following Taheri et al. (2026).
 
 Reference: arXiv:2509.16837v2, "Closing the Loop Inside Neural Networks: Causality-Guided
 Layer Adaptation for Fault Recovery Control" (IEEE Control Systems Letters, 2026).
 
-Exact counterfactual ACE formulation on integrated closed-loop tracking cost Y:
+Signed counterfactual ACE formulation on integrated closed-loop tracking cost Y:
     Y(W) = (1 / T) * integral_0^T ||e_pos(t)||^2 dt   (closed-loop tracking MSE under fault)
-    ACE^l = | E[ Y | do(W^l = W^l_0 + delta^l) ] - E[ Y | do(W^l = W^l_0) ] |
+    ACE^l = E[ Y | do(W^l = W^l_0 + delta^l) ] - Y(W_0)
 
-where delta^l is a Monte Carlo weight intervention on layer l at matched perturbation norm,
-holding all other layers fixed. The layer with the highest |ACE^l| has the strongest causal
-leverage over closed-loop fault recovery and is selected for online adaptation.
+Keeping the SIGN and selecting `argmin_l ACE^l` identifies the layer whose weight
+perturbations yield the most favorable (lowest / most negative) signed change in
+closed-loop faulted tracking cost, rather than the layer most destabilized by noise.
 """
 
 from __future__ import annotations
@@ -70,14 +70,10 @@ def compute_interventional_attribution(
     seed: int = 0,
     verbose: bool = True,
 ) -> dict:
-    """Compute Monte Carlo Average Causal Effect (ACE^l) on closed-loop tracking cost Y.
+    """Compute signed Monte Carlo Average Causal Effect (ACE^l) on closed-loop tracking cost Y.
 
-    For each thruster fault (T0..T3 x {50%, 100%} loss) and each layer l in {0, 1, 2}:
-      1. Compute baseline cost Y_0 = E[Y | do(W^l = W^l_0)].
-      2. Sample `n_perturbations` unit-norm weight interventions delta^l scaled to
-         matched L2 norm `perturbation_norm`.
-      3. Compute intervened cost Y_1 = E[Y | do(W^l = W^l_0 + delta^l)].
-      4. ACE^l = |Y_1 - Y_0|.
+    Keeps the SIGN of ACE^l = E[Y | do(W^l + delta^l)] - Y_base and selects `argmin_l ACE^l`
+    (lower / more negative ACE^l = better closed-loop fault recovery under intervention).
     """
     rng = np.random.default_rng(seed)
     params = params or AgentParams()
@@ -118,17 +114,17 @@ def compute_interventional_attribution(
 
                 y_do.append(_rollout_tracking_cost(mlp, fault, duration=3.5, params=params, formation=formation))
 
-            # Exact counterfactual ACE^l = | E[Y | do(W^l + delta)] - Y_base |
-            ace_per_thr[t_idx, l] += abs(float(np.mean(y_do)) - y_base)
+            # Signed counterfactual ACE^l = E[Y | do(W^l + delta)] - Y_base (lower = better)
+            ace_per_thr[t_idx, l] += float(np.mean(y_do)) - y_base
 
     ace_per_thr /= counts[:, None]
     overall_ace = np.mean(ace_per_thr, axis=0)
-    selected_layer = int(np.argmax(overall_ace))
-    selected_per_thr = [int(np.argmax(ace_per_thr[t])) for t in range(4)]
+    selected_layer = int(np.argmin(overall_ace))
+    selected_per_thr = [int(np.argmin(ace_per_thr[t])) for t in range(4)]
 
     result = {
-        "method": "monte_carlo_average_causal_effect_tracking_cost",
-        "reference": "Taheri, Chung, & Hadaegh (2026), arXiv:2509.16837v2",
+        "method": "signed_monte_carlo_average_causal_effect_argmin",
+        "reference": "Taheri, Chung, & Hadaegh (2026), arXiv:2509.16837v2 (signed ACE, argmin selection)",
         "perturbation_norm": perturbation_norm,
         "n_perturbations_per_fault": n_perturbations,
         "overall_causal_scores": [round(float(x), 6) for x in overall_ace],
@@ -144,12 +140,12 @@ def compute_interventional_attribution(
     save_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
 
     if verbose:
-        print(f"\nOffline Counterfactual ACE^l on Closed-Loop Tracking Cost Y (eps={perturbation_norm}, N={n_perturbations}):")
+        print(f"\nOffline Signed ACE^l on Closed-Loop Tracking Cost Y (eps={perturbation_norm}, N={n_perturbations}, lower = better):")
         for l in range(3):
-            mark = " <-- SELECTED" if l == selected_layer else ""
-            print(f"  Layer {l + 1}: |ACE^{l + 1}| = {overall_ace[l]:.6f} m^2{mark}")
-        print(f"  Per-thruster ACE winners: {selected_per_thr}")
-        print(f"Saved ACE attribution profile -> {save_path}")
+            mark = " <-- SELECTED (argmin)" if l == selected_layer else ""
+            print(f"  Layer {l + 1}: ACE^{l + 1} = {overall_ace[l]:+.6f} m^2{mark}")
+        print(f"  Per-thruster signed-ACE winners (argmin): {selected_per_thr}")
+        print(f"Saved signed ACE attribution profile -> {save_path}")
 
     return result
 

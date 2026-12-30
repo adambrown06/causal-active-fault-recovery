@@ -1,25 +1,25 @@
 {
-  "method": "monte_carlo_average_causal_effect_tracking_cost",
-  "reference": "Taheri, Chung, & Hadaegh (2026), arXiv:2509.16837v2",
+  "method": "signed_monte_carlo_average_causal_effect_argmin",
+  "reference": "Taheri, Chung, & Hadaegh (2026), arXiv:2509.16837v2 (signed ACE, argmin selection)",
   "perturbation_norm": 0.25,
   "n_perturbations_per_fault": 20,
   "overall_causal_scores": [
-    0.000991,
-    0.000386,
-    0.001571
+    0.000857,
+    0.000109,
+    0.000282
   ],
-  "selected_layer": 2,
+  "selected_layer": 1,
   "selected_layer_per_thruster": [
-    2,
-    2,
-    0,
+    1,
+    1,
+    1,
     2
   ],
   "per_thruster_scores": {
     "T0": [
       0.000917,
       0.000532,
-      0.001543
+      0.001451
     ],
     "T1": [
       0.000455,
@@ -28,13 +28,13 @@
     ],
     "T2": [
       0.002007,
-      0.000211,
+      0.000132,
       0.001441
     ],
     "T3": [
-      0.000585,
-      0.000629,
-      0.002531
+      4.8e-05,
+      -0.0004,
+      -0.002531
     ]
   }
 }

@@ -321,24 +321,98 @@ class ActiveMCTSPlanner:
         om_next = omega + dt * al2
         return px_next, py_next, psi_next, vx_next, vy_next, om_next
 
-    def _action_violation_prob(
+    def _action_horizon_violation_prob(
         self,
         state: np.ndarray,
         belief: np.ndarray,
         action_idx: int,
-        nom_ref: np.ndarray,
-        nom_acc: np.ndarray,
-        neighbor_pos: np.ndarray,
+        ref_states_horizon: np.ndarray,
+        ref_acc_horizon: np.ndarray,
+        neighbor_traj: np.ndarray,
     ) -> float:
-        """Compute s-FEAST belief-weighted clearance-violation probability P_viol(a) across all 13 modes."""
-        px_n, py_n, _, _, _, _ = self._predict_13_modes(state, action_idx, nom_ref, nom_acc)
-        dx0 = float(neighbor_pos[0, 0]) - px_n
-        dy0 = float(neighbor_pos[0, 1]) - py_n
-        dx1 = float(neighbor_pos[1, 0]) - px_n
-        dy1 = float(neighbor_pos[1, 1]) - py_n
-        min_d = np.sqrt(np.minimum(dx0 * dx0 + dy0 * dy0, dx1 * dx1 + dy1 * dy1))  # (13,)
-        viol_mask = (min_d < self._d_safe).astype(np.float64)
-        return float(np.dot(belief, viol_mask))
+        """Multi-step (full 0.30 s horizon) belief-weighted clearance-violation probability P_viol(a).
+
+        Propagates all 13 fault hypotheses across d = 0..depth-1 under candidate root action
+        `action_idx` and returns the probability mass of hypotheses that violate d_safe at ANY
+        step along the lookahead horizon (fixes 0.10 s single-step myopia).
+        """
+        states_13 = np.repeat(state[None, :], self.n_modes, axis=0)  # (13, 6)
+        violated_any = np.zeros(self.n_modes, dtype=bool)
+        off = PROBING_PRIMITIVES[action_idx]
+        dt = self.cfg.dt_plan
+        half_dt = 0.5 * dt
+        bp = self._B_pinv
+        um = self._u_max
+        m = self.params.mass
+        iz = self.params.inertia
+
+        for d in range(self.cfg.depth):
+            nom_ref = ref_states_horizon[d, self.agent_idx]
+            nom_acc = ref_acc_horizon[d, self.agent_idx]
+            # Hold probing offset on step 0, then return to nominal tracking on steps 1..depth-1
+            rx = float(nom_ref[0]) + (float(off[0]) if d == 0 else 0.0)
+            ry = float(nom_ref[1]) + (float(off[1]) if d == 0 else 0.0)
+            rpsi = ((float(nom_ref[2]) + (float(off[2]) if d == 0 else 0.0) + np.pi) % (2.0 * np.pi)) - np.pi
+            rvx, rvy, romega = float(nom_ref[3]), float(nom_ref[4]), float(nom_ref[5])
+            ax_r, ay_r, al_r = float(nom_acc[0]), float(nom_acc[1]), float(nom_acc[2])
+
+            px, py, psi = states_13[:, 0], states_13[:, 1], states_13[:, 2]
+            vx, vy, omega = states_13[:, 3], states_13[:, 4], states_13[:, 5]
+            c_psi, s_psi = np.cos(psi), np.sin(psi)
+
+            epx, epy = rx - px, ry - py
+            evx, evy = rvx - vx, rvy - vy
+            ep_bx = c_psi * epx + s_psi * epy
+            ep_by = -s_psi * epx + c_psi * epy
+            ev_bx = c_psi * evx + s_psi * evy
+            ev_by = -s_psi * evx + c_psi * evy
+            v_bx = c_psi * vx + s_psi * vy
+            v_by = -s_psi * vx + c_psi * vy
+            a_bx = c_psi * ax_r + s_psi * ay_r
+            a_by = -s_psi * ax_r + c_psi * ay_r
+            e_psi = ((rpsi - psi + np.pi) % (2.0 * np.pi)) - np.pi
+            e_omega = romega - omega
+            dx_b = c_psi * self._dist_x + s_psi * self._dist_y
+            dy_b = -s_psi * self._dist_x + c_psi * self._dist_y
+
+            fx_des = m * (a_bx + self._kp_pos * ep_bx + self._kd_pos * ev_bx) + self._drag_lin * v_bx - dx_b
+            fy_des = m * (a_by + self._kp_pos * ep_by + self._kd_pos * ev_by) + self._drag_lin * v_by - dy_b
+            tau_des = iz * (al_r + self._kp_yaw * e_psi + self._kd_yaw * e_omega) + self._drag_ang * omega
+
+            wrench_des = np.stack([fx_des, fy_des, tau_des], axis=-1)  # (13, 3)
+            u_cmd = np.clip(wrench_des @ bp.T, -um, um)                # (13, 4)
+            wrench = (self.hypotheses * u_cmd) @ self._B.T             # (13, 3)
+            fx_b, fy_b, tau = wrench[:, 0], wrench[:, 1], wrench[:, 2]
+
+            ax1 = (c_psi * fx_b - s_psi * fy_b + self._dist_x - self._drag_lin * vx) * self._inv_mass
+            ay1 = (s_psi * fx_b + c_psi * fy_b + self._dist_y - self._drag_lin * vy) * self._inv_mass
+            al1 = (tau - self._drag_ang * omega) * self._inv_inertia
+
+            psi_m = psi + half_dt * omega
+            vx_m = vx + half_dt * ax1
+            vy_m = vy + half_dt * ay1
+            om_m = omega + half_dt * al1
+            cm, sm = np.cos(psi_m), np.sin(psi_m)
+            ax2 = (cm * fx_b - sm * fy_b + self._dist_x - self._drag_lin * vx_m) * self._inv_mass
+            ay2 = (sm * fx_b + cm * fy_b + self._dist_y - self._drag_lin * vy_m) * self._inv_mass
+            al2 = (tau - self._drag_ang * om_m) * self._inv_inertia
+
+            states_13[:, 0] = px + dt * vx_m
+            states_13[:, 1] = py + dt * vy_m
+            states_13[:, 2] = ((psi + dt * om_m + np.pi) % (2.0 * np.pi)) - np.pi
+            states_13[:, 3] = vx + dt * ax2
+            states_13[:, 4] = vy + dt * ay2
+            states_13[:, 5] = omega + dt * al2
+
+            nb = neighbor_traj[d]
+            dx0 = float(nb[0, 0]) - states_13[:, 0]
+            dy0 = float(nb[0, 1]) - states_13[:, 1]
+            dx1 = float(nb[1, 0]) - states_13[:, 0]
+            dy1 = float(nb[1, 1]) - states_13[:, 1]
+            min_d = np.sqrt(np.minimum(dx0 * dx0 + dy0 * dy0, dx1 * dx1 + dy1 * dy1))
+            violated_any |= (min_d < self._d_safe)
+
+        return float(np.dot(belief, violated_any.astype(np.float64)))
 
     def _simulate_step(
         self,
@@ -452,16 +526,16 @@ class ActiveMCTSPlanner:
             t_ahead = (d + 1) * self.cfg.dt_plan
             neighbor_traj[d] = states[neighbor_idxs, 0:2] + states[neighbor_idxs, 3:5] * t_ahead
 
-        # s-FEAST root chance-constraint filter: prune actions with P_viol(a) > risk_budget
+        # Multi-step (0.30 s horizon) chance-constraint filter: prune actions with P_viol(a) > risk_budget
         root_p_viol = np.array(
             [
-                self._action_violation_prob(
+                self._action_horizon_violation_prob(
                     agent_state,
                     belief,
                     a,
-                    ref_states_horizon[0, self.agent_idx],
-                    ref_acc_horizon[0, self.agent_idx],
-                    neighbor_traj[0],
+                    ref_states_horizon,
+                    ref_acc_horizon,
+                    neighbor_traj,
                 )
                 for a in range(self.n_actions)
             ],
