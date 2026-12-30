@@ -90,6 +90,7 @@ class PlanResult:
     expected_info_gain: float
     probing_active: bool
     violation_prob: float = 0.0       # Belief-weighted clearance violation probability of chosen action
+    n_pruned_actions: int = 0         # Number of root actions pruned by the 0.30 s chance filter
 
 
 def apply_probing_offset(nom_ref: np.ndarray, offset: np.ndarray) -> np.ndarray:
@@ -542,10 +543,12 @@ class ActiveMCTSPlanner:
             dtype=np.float64,
         )
         safe_root_actions = [a for a in range(self.n_actions) if root_p_viol[a] <= self.cfg.risk_budget]
+        n_pruned = self.n_actions - len(safe_root_actions)
         if not safe_root_actions:
             # Fallback: pick the minimum-risk action(s) if all actions exceed the risk budget
             min_r = float(np.min(root_p_viol))
             safe_root_actions = [a for a in range(self.n_actions) if root_p_viol[a] <= min_r + 1e-6]
+            n_pruned = self.n_actions - len(safe_root_actions)
 
         root = _MCTSNode()
         root_ig_sum = np.zeros(self.n_actions, dtype=np.float64)
@@ -620,4 +623,5 @@ class ActiveMCTSPlanner:
             expected_info_gain=exp_ig,
             probing_active=(best_action != 0 and w_ig_eff > 0.0),
             violation_prob=float(root_p_viol[best_action]),
+            n_pruned_actions=int(n_pruned),
         )

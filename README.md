@@ -11,7 +11,7 @@
 Resilient aerospace autonomy requires solving two coupled problems: **localizing** which actuator failed and how badly, and **adapting** the low-level controller to stay safe. Two recent lines from Caltech's Autonomous Robotics and Control Lab (ARCL) address these halves separately:
 
 1. **s-FEAST Active Fault Estimation** (*Ragan, Rivière, Hadaegh, & Chung, Science Robotics 2024*): Uses online belief-space tree search with probabilistic safety constraints to actively probe ambiguous faults, but assumes a **fixed low-level controller**. *(Our 10 Hz planner implements a lightweight, laptop-speed multi-step (`0.30 s`) chance-constrained MCTS inspired by s-FEAST—not the full continuous POMCPOW / concentration-inequality framework of the paper.)*
-2. **Causality-Guided Neural Layer Adaptation** (*Taheri, Chung, & Hadaegh, IEEE L-CSS 2026 / arXiv:2509.16837v2*): Uses offline weight perturbations to compute the signed **Average Causal Effect (`ACE^l`, `argmin` selection)** on closed-loop tracking cost $Y$ and adapt the selected internal layer online with Lyapunov-damped updates, but relies on **passive state drift** to expose faults.
+2. **Causality-Guided Neural Layer Adaptation** (*Taheri, Chung, & Hadaegh, IEEE L-CSS 2026 / arXiv:2509.16837v2*): Uses offline causal layer attribution to select an internal layer for online adaptation, but relies on **passive state drift** to expose faults. *(Note on our MVP: with undirected random weight perturbations, all three offline `ACE^l` scores are positive, so `argmin` selects the least-sensitive layer—Layer 2—rather than reproducing Taheri et al.'s negative-valued causal scores. We report this transparently in the layer ablation below.)*
 
 This repository couples both ideas into a **lag-free, 100% pure-Python 3-agent planar (2D + yaw) MVP** where **which of the 4 thrusters failed is hidden** from both the estimator and planner, and asks a direct empirical question: **when does planned chance-constrained probing + online neural adaptation actually beat cheap random probing and passive adaptation?**
 
@@ -55,14 +55,14 @@ All 5 arms are evaluated on the exact same 50 randomized hidden-thruster seeds (
 | **Active Only** (MCTS + Frozen) | 0.26 s | 100% | 0.064 m | 0.111 m | 0.78 m | **3** | 88.0% | 58.4 ms | 0.31 ms |
 | **Integrated (Ours)** (MCTS + Causal) | **0.19 s** | **100%** | 0.017 m | 0.025 m | **0.91 m** | **0** | **100.0%** | **52.6 ms** | **0.70 ms** |
 
-### Layer-Selection Strategy Ablation (50 Seeds × 5 Strategies, Both Regimes, Signed `argmin ACE^l` + Lyapunov σ-Mod)
+### Layer-Selection Strategy Ablation (50 Seeds × 5 Strategies, Both Regimes, L2 Weight-Decay Damping)
 
-Signed offline `ACE^l` selects **internal Layer 2** in both regimes (`Agile`: `[+0.000857, +0.000109, +0.000282]`, per-thruster `[L2, L2, L2, L3]`; `Orbital`: `[+0.000431, +0.000210, +0.000905]`, per-thruster `[L2, L2, L2, L2]`). Comparing all 5 strategies under identical `Integrated` loops:
+With undirected Gaussian weight perturbations (`ε = 0.25`), all three average cost deltas are **positive** (`Agile`: `[+0.000857, +0.000109, +0.000282]`; `Orbital`: `[+0.000431, +0.000210, +0.000905]`), so `argmin` picks **Layer 2**—the layer *least* perturbed by noise, not the highest-leverage layer (unlike Taheri et al., where scores are negative). Comparing all 5 strategies under identical `Integrated` loops with L2 weight-decay damping (`σ_mod = 0.015`, no formal stability proof):
 
 | Layer Strategy | Orbital (ID / Form RMSE / A1 RMSE / Viols / p95) | Agile Wind (ID / Form RMSE / A1 RMSE / Viols / p95) |
 | :--- | :---: | :---: |
-| **Interventional Causal** (signed `argmin`, per-thr.) | 0.22 s / 0.019 m / 0.029 m / 0 / **0.70 ms** | 0.19 s / 0.017 m / 0.025 m / 0 / **0.69 ms** |
-| **Global Causal** (signed `argmin`, Layer 2) | 0.22 s / 0.019 m / 0.029 m / 0 / **0.69 ms** | 0.19 s / 0.016 m / 0.024 m / 0 / 0.71 ms |
+| **Offline Perturbation (`argmin`)** (per-thr.) | 0.22 s / 0.019 m / 0.029 m / 0 / **0.70 ms** | 0.19 s / 0.017 m / 0.025 m / 0 / **0.69 ms** |
+| **Global Perturbation (`argmin`)** (Layer 2) | 0.22 s / 0.019 m / 0.029 m / 0 / **0.69 ms** | 0.19 s / 0.016 m / 0.024 m / 0 / 0.71 ms |
 | **Gradient Norm** (online heuristic) | 0.20 s / **0.015 m** / **0.022 m** / 0 / 0.79 ms | **0.18 s** / 0.015 m / **0.021 m** / 0 / 0.78 ms |
 | **Last Layer Only** (Layer 3 baseline) | 0.22 s / 0.017 m / 0.025 m / 0 / **0.68 ms** | 0.20 s / **0.014 m** / **0.021 m** / 0 / **0.69 ms** |
 | **All Layers** (full MLP update) | **0.18 s** / 0.018 m / 0.027 m / 0 / 0.83 ms | **0.18 s** / 0.016 m / 0.024 m / 0 / 0.84 ms |
@@ -70,9 +70,10 @@ Signed offline `ACE^l` selects **internal Layer 2** in both regimes (`Agile`: `[
 ### Key Findings & Honest Limitations
 * **When planned probing beats cheap random probing:** In **Orbital Station-Keeping** (`0.92 m` tight spacing, zero wind), `Passive Adaptive` stays blind (`>15 s`, only `46%` localized), and `Random Probing` causes **`3/50` safety breaches** (`94%` recovery). `Integrated` matches the **`0.22 s`** localization speed with **`0/50` breaches**, **`100%` recovery**, and **1.95× faster ID than `Active Only` (`0.43 s`)** inside **`59.6 ms` p95**.
 * **When online neural adaptation is essential:** In **Agile Cross-Flow Flight** (`1.77 N` wind), `Active Only` breaches clearance **`3/50` times** (`88%` recovery, `0.064 m` RMSE). Coupling with online adaptation (`Integrated`) drops breaches to **`0/50`**, restores **`100%` recovery**, and cuts formation RMSE by **3.8×** (`0.064 m → 0.017 m`) at **`52.6 ms` p95**.
+* **Measured chance-filter pruning rate (transparent audit):** Across all 50 seeds (`9,246` 10 Hz planner steps per arm), the `0.30 s` horizon filter pruned ≥1 action on **`14/9,246` steps (`0.15%`, `13/50` episodes)** in Orbital `Integrated`, **`2/9,246` (`0.02%`, `1/50`)** in Orbital `Active Only`, **`18/9,246` (`0.19%`, `6/50`)** in Agile `Active Only`, and **`0/9,246` (`0%`)** in Agile `Integrated`. Most safety separation therefore comes from the MCTS clearance barrier and online adaptation rather than frequent hard pruning.
 * **Honest negative/neutral findings:**
   1. **No ID-speed win over random probing in orbital, and slight (`0.01 s`) in wind:** In orbital flight, `Integrated`'s win over `Random Probing` is **safety** (`0/50` vs. `3/50` breaches, `100%` vs. `94%` recovery), not raw ID speed (`0.22 s` tie). In windy flight, `Random Probing` (`0.20 s`, `0.014 m`) is practically on par with `Integrated` (`0.19 s`, `0.017 m`), and `Passive Adaptive` always tracks tightest (`0.009–0.010 m`) because it never probes.
-  2. **Layer choice is flat on a 3-layer planar MLP:** Signed `argmin ACE^l` cleanly shifts selection off the last layer to internal Layer 2, but all 5 layer strategies achieve `100%` recovery and `0/50` breaches within `0.003–0.004 m` RMSE of each other (with `last_layer` and `gradient_norm` slightly ahead on RMSE by `0.002–0.004 m`).
+  2. **Layer selection (`argmin` on positive scores) trails `last_layer` and `gradient_norm`:** Choosing Layer 2 via `argmin` on positive random-perturbation scores yields the highest median RMSE of the 5 strategies (`0.019 m` orbital / `0.017 m` agile vs. `0.015–0.017 m` for `gradient_norm` and `last_layer`), though all 5 achieve `100%` recovery and `0/50` breaches.
 
 ---
 

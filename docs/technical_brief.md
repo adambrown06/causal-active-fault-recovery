@@ -13,7 +13,7 @@ Autonomous multi-agent formations must survive sudden actuator faults without co
 * **s-FEAST Active Fault Estimation** (Ragan et al., *Science Robotics* 2024) uses online belief-space tree search with probabilistic safety constraints to probe ambiguous faults, but assumes a **fixed low-level controller**.
 * **Causality-Guided Neural Layer Adaptation** (Taheri et al., *IEEE L-CSS* 2026 / `arXiv:2509.16837v2`) uses offline weight perturbations (`signed ACE^l`, `argmin` selection) to pick and adapt an internal layer online, but relies on **passive state drift** to expose faults.
 
-**Objective:** Build a lag-free, hidden-thruster 3-agent planar MVP coupling a lightweight multi-step (`0.30 s`) chance-constrained MCTS planner (inspired by s-FEAST) with a 50 Hz signed-ACE Lyapunov-damped (`σ`-modification) neural layer adapter, and empirically map **when planned probing + adaptation beats cheap random probing and passive adaptation**.
+**Objective:** Build a lag-free, hidden-thruster 3-agent planar MVP coupling a lightweight multi-step (`0.30 s`) chance-constrained MCTS planner (inspired by s-FEAST) with a 50 Hz L2-damped single-layer neural adapter, and empirically map **when planned probing + adaptation beats cheap random probing and passive adaptation**.
 
 ---
 
@@ -21,8 +21,8 @@ Autonomous multi-agent formations must survive sudden actuator faults without co
 
 * **3-Agent Planar Formation (100 Hz RK4):** Three 3-DOF (`x, y, yaw`) free-flyers with a redundant 4-thruster X-configuration (full rank-3 even at 100% single-thruster loss), hard safety limit `d_min = 0.80 m`, and noisy pose/velocity observations.
 * **20 Hz Hidden-Thruster Bayes Filter:** Tracks 13 joint modes (`Nominal` + `T0..T3 × {65%, 35%, 0%}` effectiveness) conditioned on actual commanded thrust `u(t)`.
-* **10 Hz Multi-Step Chance-Constrained MCTS:** Depth-3, 48-rollout UCB1 search (`52.6–59.6 ms` p95) pruning root actions whose `0.30 s` horizon belief-weighted violation probability exceeds `0.05` (`d_safe = 0.83 m` incl. `3σ` noise buffer), outputting **only a probing offset `[dx, dy, dpsi]`** applied onto the **live 50 Hz reference** (verified lag-free via regression test).
-* **50 Hz Signed-ACE Neural Layer Adapter:** Offline Monte Carlo signed `ACE^l = E[Y | do(W^l + δ)] - Y_base` (`argmin` selection) selects internal **Layer 2** in both regimes (`Agile`: `[+0.000857, +0.000109, +0.000282]`, per-thruster `[L2, L2, L2, L3]`; `Orbital`: `[+0.000431, +0.000210, +0.000905]`, per-thruster `[L2, L2, L2, L2]`). Online updates apply Lyapunov σ-modification (`dW = -lr * (grad + σ_mod * (W - W_nom))`) with L2-ball projection (`0.69–0.70 ms` p95).
+* **10 Hz Multi-Step Chance-Constrained MCTS:** Depth-3, 48-rollout UCB1 search (`52.6–59.6 ms` p95) pruning root actions whose `0.30 s` horizon belief-weighted violation probability exceeds `0.05` (`d_safe = 0.83 m` incl. `3σ` noise buffer), outputting **only a probing offset `[dx, dy, dpsi]`** applied onto the **live 50 Hz reference** (verified lag-free via regression test). Logged pruning rates: `14/9,246` steps (`13/50` eps) in Orbital `Integrated`, `18/9,246` (`6/50` eps) in Agile `Active Only`, `2/9,246` (`1/50`) in Orbital `Active Only`, `0/9,246` in Agile `Integrated`.
+* **50 Hz Single-Layer Neural Adapter:** Benchmarks 5 layer-selection strategies using bounded rank-1 updates with **L2 weight-decay damping toward nominal weights** (`dW = -lr * (grad + σ_mod * (W - W_nom))`, no formal stability proof) and L2-ball projection (`0.69–0.70 ms` p95). Because undirected random perturbations yield positive cost deltas (`ACE^l > 0`), `argmin` picks the least-sensitive layer (Layer 2) and trails `last_layer` and `gradient_norm` by `0.002–0.004 m` RMSE.
 
 ---
 
@@ -59,6 +59,6 @@ Autonomous multi-agent formations must survive sudden actuator faults without co
 
 ## 4. Resume Bullet Points (Ready to Copy — Synced to v4)
 
-* **Coupled Active Fault-Estimation & Signed-ACE Neural Adaptive Control for Multi-Agent Formations (Python, NumPy, SciPy):**
-  * Built a lag-free multi-rate autonomy stack coupling a **10 Hz multi-step chance-constrained belief MCTS planner** (`52.6–59.6 ms` p95) with a **20 Hz 13-mode hidden-thruster Bayes filter** and a **50 Hz signed-ACE Lyapunov-damped (`σ`-mod) neural layer adapter** (`0.70 ms` p95) on a 100 Hz RK4 3-agent rigid-body simulator.
+* **Coupled Active Fault-Estimation & Bounded-Layer Neural Adaptive Control for Multi-Agent Formations (Python, NumPy, SciPy):**
+  * Built a lag-free multi-rate autonomy stack coupling a **10 Hz multi-step chance-constrained belief MCTS planner** (`52.6–59.6 ms` p95) with a **20 Hz 13-mode hidden-thruster Bayes filter** and a **50 Hz L2-damped single-layer neural adapter** (`0.70 ms` p95) on a 100 Hz RK4 3-agent rigid-body simulator.
   * Validated across **1,000 episodes** (two 50-seed × 5-arm regimes + two 50-seed × 5-strategy layer ablations; 20 unit/regression tests), achieving **`0/50` safety clearance violations** and **`100%` recovery** in both regimes—eliminating `3/50` random-probing breaches in tight orbital station-keeping (`0.22 s` ID vs. `>15 s` passive) and eliminating `3/50` frozen-controller breaches (`3.8×` lower RMSE) under high cross-flow disturbance.

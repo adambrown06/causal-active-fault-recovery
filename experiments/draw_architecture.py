@@ -215,12 +215,12 @@ def draw_architecture_overview(out_path: Path = RESULTS_DIR / "architecture_over
         y=0.08,
         w=0.38,
         h=0.29,
-        title="Signed-ACE Causal MLP",
+        title="Bounded-Layer Adaptive MLP",
         lines=[
             "• 3-layer MLP (13 → 32 → 32 → 4), body-frame features",
-            "• Offline signed argmin ACE^l selects Layer 2",
+            "• Pluggable layer selector (5 strategies benchmarked)",
             "• Composite sliding-surface + belief wrench deficit",
-            "• Lyapunov σ-mod rank-1 update + L2-ball + ±6 N clip",
+            "• L2 weight-decay damping + L2-ball + ±6 N clip",
             "• Runtime: 0.70 ms p95  (budget: 20 ms)",
         ],
         fc="#ecfdf5",
@@ -413,11 +413,11 @@ def draw_mechanism_internals(out_path: Path = RESULTS_DIR / "mechanism_internals
         ax.text(lx, 0.712, ll, ha="center", va="center", fontsize=7.6, fontweight="bold", color="#0f172a", zorder=5)
         if i < 3:
             _arrow(ax, (lx + 0.095, 0.712), (layer_x[i + 1] - 0.095, 0.712), color="#475569", lw=1.5)
-    ax.text(0.50, 0.595, "Offline signed argmin ACE^l = E[Y|do(W^l+δ)] − Y_base selects Layer 2", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#047857")
+    ax.text(0.50, 0.595, "Pluggable single-layer selector (offline perturbation, grad-norm, last-layer)", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#047857")
 
     steps_3 = [
         (0.39, "Composite Fault-Recovery Loss", "Sliding tracking residual + belief-weighted\nwrench deficit via B_eff = B · diag(E[η|b])"),
-        (0.22, "Lyapunov σ-Mod Single-Layer Update", "dW = −lr·(∇W + σ·(W−W_nom)) on winning layer;\nL2-ball projection around nominal anchor"),
+        (0.22, "L2-Damped Single-Layer Update", "dW = −lr·(∇W + σ·(W−W_nom)) on selected layer;\nL2-ball projection around nominal anchor"),
         (0.06, "Safe Real-Time Actuation (0.70 ms)", "Clipped to ±6 N; 4-thruster X-rig stays\nfull rank-3 even under 100% single loss"),
     ]
     _arrow(ax, (0.50, 0.57), (0.50, 0.525), color="#059669", lw=1.8)

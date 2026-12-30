@@ -53,6 +53,8 @@ class EpisodeMetrics:
     recovered: bool               # final_3s_err <= 0.25 m AND zero clearance violations
     planner_p95_ms: float
     controller_p95_ms: float
+    filter_pruned_steps: int = 0  # Count of 10 Hz MCTS calls where >=1 root action was pruned
+    total_plan_steps: int = 0     # Total 10 Hz planner calls in episode
 
 
 @dataclass
@@ -175,6 +177,8 @@ def run_episode(
 
     planner_lat_ms: list[float] = []
     ctrl_lat_ms: list[float] = []
+    filter_pruned_steps = 0
+    total_plan_steps = 0
     post_fault_sq_err: list[np.ndarray] = []
     final_3s_err: list[float] = []
     min_clr = float("inf")
@@ -214,6 +218,9 @@ def run_episode(
             planner_lat_ms.append((time.perf_counter() - t0) * 1000.0)
             active_offset = plan_res.probing_offset
             probing_flag = plan_res.probing_active
+            total_plan_steps += 1
+            if plan_res.n_pruned_actions > 0:
+                filter_pruned_steps += 1
 
         # 50 Hz Inner Control Loop (every 2 physics steps) -> ALWAYS uses LIVE 50 Hz reference
         if step_idx % 2 == 0:
@@ -293,6 +300,8 @@ def run_episode(
         recovered=recovered,
         planner_p95_ms=float(np.percentile(planner_lat_ms, 95)) if planner_lat_ms else 0.0,
         controller_p95_ms=float(np.percentile(ctrl_lat_ms, 95)) if ctrl_lat_ms else 0.0,
+        filter_pruned_steps=filter_pruned_steps,
+        total_plan_steps=total_plan_steps,
     )
 
     if not record_trace:

@@ -1,6 +1,6 @@
-# Architecture Map & v2 Scientific Audit Changelog
+# Architecture Map & Scientific Audit Changelog (v1 → v4)
 
-This guide keeps every layer of the system connected in plain English so you never lose trace of what each file does or why each v2 change was made.
+This guide keeps every layer of the system connected in plain English so you never lose trace of what each file does or why each audit fix was made.
 
 ---
 
@@ -22,36 +22,33 @@ This guide keeps every layer of the system connected in plain English so you nev
         │
         ▼
 10 Hz Strategist (planner/active_mcts.py)
-  ├─ Runs belief-space MCTS (depth 3, 60 rollouts, ~49.6 ms p95 < 100 ms budget)
-  ├─ Picks a probing OFFSET [dx, dy, dpsi] maximizing entropy drop subject to d_min = 0.80 m
-  └─ Outputs ONLY the offset (never a stale frozen waypoint!) -> to 50 Hz Pilot
+  ├─ Runs belief-space MCTS (depth 3, 48 rollouts, 52.6–59.6 ms p95 < 100 ms budget)
+  ├─ Pre-filters root actions over a 0.30 s horizon (P_viol(a) <= 0.05) and applies clearance barrier
+  └─ Outputs ONLY the probing offset [dx, dy, dpsi] (never a stale frozen waypoint!) -> to 50 Hz Pilot
         │
         ▼
 50 Hz Adaptive Pilot (control/causal_adapter.py + control/causal_attribution.py + control/mlp_controller.py)
   ├─ Adds the 10 Hz probing offset on top of the LIVE 50 Hz formation reference (zero lag!)
-  ├─ Uses offline interventional perturbation scores (control/weights/causal_attribution.json)
-  │  to pick which MLP layer has the highest closed-loop causal leverage for the localized thruster
-  ├─ Applies a bounded rank-1 gradient update to ONLY that layer (L2-ball projected, clipped)
+  ├─ Selects which MLP layer to adapt (benchmarking 5 strategies: offline perturbation, global,
+  │  online gradient norm, last layer, and all layers)
+  ├─ Applies a bounded rank-1 gradient update with L2 weight-decay damping toward nominal weights
+  │  and L2-ball projection (0.69–0.70 ms p95 < 20 ms budget)
   └─ Outputs saturated thruster commands u(t) -> back to 100 Hz Plant & 20 Hz Detective
 ```
 
 ---
 
-## 2. Plain-English Summary of v2 Fixes (and Why Each One Matters)
+## 2. Plain-English Audit Changelog (v1 → v4)
 
-### Fix 1: Eliminated the 10 Hz Reference Lag Confound (`experiments/runner.py`)
-* **What was wrong in v1:** `active_only` and `integrated` froze the entire 6-D reference state at 10 Hz (`0.10 s` staircase lag), while `nominal` and `passive_adaptive` received a smooth live 50 Hz reference. That unintended lag—not probing—inflated `active_only` violations from 6 to 11.
-* **What we changed:** The 10 Hz planner now outputs **only** a probing offset `[dx, dy, dpsi]`, which the 50 Hz inner loop adds onto the **live 50 Hz reference** at every control step.
-* **Proof it is fixed:** `test_zero_10hz_reference_lag_confound` verifies that disabling probing produces bit-for-bit identical trajectories (`< 1e-9` difference) to `nominal`.
+### v2 Fixes — Experimental Rigor & Hidden-Thruster Formulation
+* **Eliminated 10 Hz reference lag confound (`experiments/runner.py`):** In v1, MCTS arms froze the full 6-D reference at 10 Hz while non-MCTS arms tracked a live 50 Hz reference. Now MCTS outputs only `[dx, dy, dpsi]` added onto the live 50 Hz reference (verified bit-for-bit by `test_zero_10hz_reference_lag_confound`).
+* **Hidden-thruster localization (`env/faults.py`, `planner/belief_filter.py`):** Expanded from 5 known-thruster bins to 13 joint modes (`Nominal` + `T0..T3 × 3 levels`) and added a fair `random_probing` arm.
 
-### Fix 2: Replaced Gradient-Size Heuristic with Offline Interventional Causal Attribution (`control/causal_attribution.py`, `control/causal_adapter.py`)
-* **What was wrong in v1:** Layer selection used online gradient norm (`||grad_l|| / sqrt(|theta_l|)`), which is a local first-order heuristic—not the offline weight-perturbation causal attribution method in Taheri, Chung, & Hadaegh (2026).
-* **What we changed:** Built `control/causal_attribution.py` to directly perturb each MLP layer offline (`do(W_l <- W_l + delta)` at matched L2 norm `eps = 0.25`) across closed-loop faulted rollouts for all 4 thrusters and measure actual closed-loop trajectory shift + RMSE recovery leverage.
-* **Resulting calibration (`control/weights/causal_attribution.json`):**
-  * Layer 1 score `0.0907`, Layer 2 score `0.0379`, Layer 3 score `0.1059` (per-thruster winners: `T0 -> Layer 1`, `T1/T2/T3 -> Layer 3`).
-* **Honest ablation (`experiments/ablate_layer_selection.py`):** Kept `gradient_norm` honestly renamed alongside `last_layer` and `all_layers` so all 4 strategies are benchmarked transparently.
+### v3 Fixes — Orbital Regime & Attribution Plumbing
+* **Added Orbital Station-Keeping stress test (`experiments/run_orbital_stress.py`):** Zero wind, tight `0.92 m` spacing (`d_min = 0.80 m`) to study the regime where passive flying stays blind (`>15 s`) and random probing causes breaches (`3/50`).
+* **Fixed orbital attribution profile loading & spawn jitter:** Explicitly wired `attribution_path` into `run_episode()` (verified by `test_run_episode_honors_custom_attribution_path`) and set `init_pos_jitter = 0.015 m` so every arm starts legally above `d_min = 0.80 m`.
 
-### Fix 3: Hid Which Thruster Failed + Added Fair Random Probing Baseline (`env/faults.py`, `planner/belief_filter.py`, `planner/active_mcts.py`)
-* **What was wrong in v1:** `thruster_idx = 0` was hardcoded into the filter and planner, making fault ID a 1-D scalar problem where passive adaptation already won on tracking.
-* **What we changed:** Expanded the Bayes filter and MCTS to **13 joint hypotheses** (`Nominal` + `T0..T3 × 3 severities`) with random hidden thruster selection every seed, and added a 5th arm (`random_probing`) using the exact same primitives and wake/stop gating.
-* **Latency improvement:** Tuned 13-mode MCTS (`depth = 3, 60 rollouts`) to **`49.6 ms` p95** (`< 100 ms` budget on every arm, including `active_only` at `66.9 ms`).
+### v4 Fixes — Paper Alignment, Filter Logging & Honest Scoping
+* **Multi-step (`0.30 s`) chance-constraint filter + pruning logging (`planner/active_mcts.py`):** Extended root action safety checks from `0.10 s` to the full `0.30 s` lookahead horizon and added `filter_pruned_steps` / `total_plan_steps` logging to measure how often the filter actually removes actions.
+* **L2 weight-decay damping (`control/causal_adapter.py`):** Added `sigma_mod * (W - W_nom)` damping toward nominal weights (explicitly labeled as L2 weight-decay damping, not "Lyapunov," since no formal stability proof is derived here).
+* **Honest layer-selection reporting (`control/causal_attribution.py`):** Because undirected Gaussian weight perturbations increase tracking cost on average (`ACE^l > 0` for all 3 layers), `argmin` picks the least-sensitive layer (Layer 2) rather than reproducing Taheri et al.'s negative-valued causal scores—and trails `last_layer` and `gradient_norm` by `0.002–0.004 m` RMSE across 50 seeds. We report this transparently rather than overclaiming a layer-selection win.
