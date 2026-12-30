@@ -4,6 +4,8 @@
 
 ![3-panel lag-free demo on Seed 49 (hidden T0, 89.4% loss): Nominal (0.182 m RMSE) vs. Active Only (0.79 m safety breach) vs. Integrated (0.023 m RMSE, 1.03 m safe)](results/demo_preview.gif)
 
+> **Interactive Backend Inspector:** Open [docs/interactive_inspector.html](docs/interactive_inspector.html) locally in any browser to scrub both the **Orbital Station-Keeping (Seed 12)** and **Agile Cross-Flow (Seed 49)** runs in slow motion and click any agent or layer (`10 Hz MCTS`, `20 Hz Bayes`, `50 Hz Causal MLP`, `100 Hz Plant`) to inspect exact live calculations.
+
 ## Motivation & Research Gap
 
 Resilient aerospace autonomy requires solving two tightly coupled problems simultaneously: **localizing** which actuator failed and how badly, and **adapting** the low-level controller to maintain safety and tracking. Two recent lines of research from Caltech's Autonomous Robotics and Control Lab (ARCL) address these halves separately:
@@ -93,9 +95,10 @@ python -m experiments.run_ablations --n-seeds 50 --workers 6
 # 4. Reproduce the 30-seed layer-selection ablation (~55 s on 6 cores)
 python -m experiments.ablate_layer_selection --n-seeds 30 --workers 6
 
-# 5. Regenerate the 5-arm composite chart and 3-panel HD highlight reel (Seed 49)
+# 5. Regenerate the 5-arm composite chart, 3-panel HD highlight reel (Seed 49), and interactive inspector data
 python -m experiments.plot_results
 python -m experiments.render_demo
+python -m experiments.export_inspector_data
 ```
 
 ---
