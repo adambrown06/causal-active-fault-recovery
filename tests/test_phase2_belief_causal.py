@@ -77,7 +77,7 @@ def test_belief_filter_batch_update_shape_13_modes() -> None:
 
 def test_interventional_causal_attribution_profile_valid() -> None:
     prof = load_causal_attribution(DEFAULT_ATTRIBUTION_PATH)
-    assert prof["method"] == "offline_interventional_weight_perturbation"
+    assert prof["method"] == "monte_carlo_average_causal_effect_tracking_cost"
     assert len(prof["overall_causal_scores"]) == 3
     assert prof["selected_layer"] in (0, 1, 2)
     assert len(prof["selected_layer_per_thruster"]) == 4
@@ -154,11 +154,22 @@ def test_all_layer_selection_modes_execute_cleanly() -> None:
         assert diag.adapted
 
 
-def test_run_episode_honors_custom_attribution_path() -> None:
-    """Regression test: orbital runs must never silently fall back to the windy attribution JSON."""
-    from experiments.run_orbital_stress import ORBITAL_ATTRIB, ORBITAL_FORMATION, ORBITAL_MCTS, ORBITAL_PARAMS, ORBITAL_WEIGHTS
+def test_run_episode_honors_custom_attribution_path(tmp_path) -> None:
+    """Regression test: run_episode must load the explicit attribution_path rather than default."""
+    import json
     from experiments.runner import EpisodeTrace, run_episode
 
+    custom_json = tmp_path / "custom_attrib.json"
+    custom_json.write_text(
+        json.dumps(
+            {
+                "overall_causal_scores": [0.1, 0.9, 0.1],
+                "selected_layer": 1,
+                "selected_layer_per_thruster": [1, 1, 1, 1],
+            }
+        ),
+        encoding="utf-8",
+    )
     fault = FaultSpec(agent_idx=0, thruster_idx=1, onset_time=2.0, loss_fraction=0.80)
     tr = run_episode(
         ablation="passive_adaptive",
@@ -166,19 +177,9 @@ def test_run_episode_honors_custom_attribution_path() -> None:
         fault=fault,
         post_fault_window=3.0,
         record_trace=True,
-        params=ORBITAL_PARAMS,
-        formation=ORBITAL_FORMATION,
-        mcts_cfg=ORBITAL_MCTS,
-        weights_path=ORBITAL_WEIGHTS,
-        attribution_path=ORBITAL_ATTRIB,
-        init_pos_jitter=0.015,
+        attribution_path=custom_json,
     )
     assert isinstance(tr, EpisodeTrace)
-    # In orbital_causal_attribution.json, T1 winner is Layer 0 (Layer 1 in 1-based naming),
-    # whereas in the windy profile T1 winner is Layer 2 (Layer 3 in 1-based naming).
-    post_layers = tr.selected_layers[tr.times >= 2.5]
-    adapted_layers = post_layers[post_layers >= 0]
+    adapted_layers = tr.selected_layers[tr.selected_layers >= 0]
     assert len(adapted_layers) > 0
-    assert np.any(adapted_layers == 0), (
-        f"Expected Layer 0 from orbital_causal_attribution.json for T1, got {np.unique(adapted_layers)}"
-    )
+    assert np.all(adapted_layers == 1), f"Expected Layer 1 from custom JSON, got {np.unique(adapted_layers)}"

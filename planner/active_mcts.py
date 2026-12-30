@@ -1,8 +1,16 @@
-"""10 Hz online belief-space MCTS planner and random-probing baseline for hidden-thruster fault ID.
+"""10 Hz s-FEAST-style chance-constrained belief-space MCTS planner & random-probing baseline.
 
-Both planners output a probing OFFSET [dx, dy, dpsi] relative to the nominal formation
-trajectory. The 50 Hz inner loop applies this offset on top of the LIVE 50 Hz reference
-so there is zero 10 Hz staircase reference lag.
+Reference: Ragan, Riviere, Hadaegh, & Chung (2024), "Online Tree-based Planning for Active
+Spacecraft Fault Estimation and Collision Avoidance" (Science Robotics, s-FEAST).
+
+Key s-FEAST mechanisms implemented cleanly for real-time laptop execution (< 70 ms p95):
+  1. Probabilistic chance-constraint filtering across all 13 hidden-thruster hypotheses:
+     P_viol(a) = sum_m b_m * I(d_min(x_next^(m), neighbors) < d_safe) <= risk_budget.
+     Actions violating the chance constraint are hard-pruned before UCB1 selection (with
+     minimum-risk fallback if all actions violate), rather than trading safety for info gain.
+  2. Marginalized thruster-localization information gain: rewards expected entropy reduction
+     on the 5-way thruster posterior [Nom, T0, T1, T2, T3] plus 13-mode posterior.
+  3. Lag-free output: emits ONLY probing offset [dx, dy, dpsi] added onto live 50 Hz ref.
 """
 
 from __future__ import annotations
@@ -18,21 +26,25 @@ from planner.belief_filter import BeliefFilterConfig, belief_entropy, build_tran
 
 @dataclass(frozen=True)
 class MCTSConfig:
-    """Configuration for shallow belief-space MCTS (10 Hz outer loop)."""
+    """Configuration for s-FEAST-style chance-constrained belief-space MCTS (10 Hz)."""
 
     dt_plan: float = 0.10             # 10 Hz planning step (s)
     depth: int = 3                    # Lookahead depth (0.30 s, keeps p95 well under 100 ms)
-    n_rollouts: int = 60              # MCTS simulations per planning step
+    n_rollouts: int = 48              # MCTS simulations per planning step (keeps p95 < 75 ms)
     ucb_c: float = 1.15               # UCB1 exploration constant
     discount: float = 0.92            # Horizon discount factor
 
-    # Reward weights
-    w_info_gain: float = 10.0         # Expected entropy reduction (mutual information) weight
+    # Reward weights (among chance-constraint-feasible actions)
+    w_info_gain: float = 10.0         # Expected thruster + mode entropy reduction weight
     w_track_pos: float = 1.8          # Penalty on deviation from nominal formation position
     w_track_yaw: float = 0.35         # Penalty on yaw deviation from nominal heading
-    w_clearance: float = 40.0         # Clearance barrier weight
+    w_clearance: float = 40.0         # Soft clearance barrier weight inside d_margin
+
+    # s-FEAST probabilistic safety chance constraint
     d_min: float = 0.80               # Hard safety clearance threshold (m)
-    d_margin: float = 0.96            # Soft barrier activation distance (m)
+    pos_uncertainty_buf: float = 0.03 # 3-sigma sensor uncertainty buffer (3 * 0.01 m)
+    d_margin: float = 0.96            # Soft barrier & early-exit clearance distance (m)
+    risk_budget: float = 0.05         # Max allowed belief-weighted violation probability (95% safe)
 
     # Dual-control gating guardrails
     wake_entropy: float = 0.35        # Wake probing when 5-way thruster entropy exceeds this
@@ -77,6 +89,7 @@ class PlanResult:
     probing_offset: np.ndarray        # (3,) [dx, dy, dpsi] to add onto live 50 Hz ref
     expected_info_gain: float
     probing_active: bool
+    violation_prob: float = 0.0       # Belief-weighted clearance violation probability of chosen action
 
 
 def apply_probing_offset(nom_ref: np.ndarray, offset: np.ndarray) -> np.ndarray:
@@ -95,12 +108,8 @@ def _should_probe(
     belief: np.ndarray,
     cfg: MCTSConfig,
 ) -> tuple[bool, bool, float]:
-    """Shared dual-control gating logic for Active MCTS and Random Probing.
-
-    Returns:
-        (early_exit_nominal, need_probe, pos_err)
-    """
-    marg = thruster_posteriors(belief)  # [P(Nom), P(T0), P(T1), P(T2), P(T3)]
+    """Shared dual-control gating logic for Active MCTS and Random Probing."""
+    marg = thruster_posteriors(belief)
     max_marg = float(np.max(marg))
     nom_prob = float(marg[0])
     thr_ent = float(belief_entropy(marg))
@@ -110,9 +119,7 @@ def _should_probe(
         np.min(np.linalg.norm(neighbor_states[:, 0:2] - agent_state[None, 0:2], axis=1))
     )
 
-    # Case 1: Fault already localized to one specific thruster (>= 0.92) and clear of neighbors
     fault_localized = (max_marg >= cfg.confident_prob) and (nom_prob < 0.5)
-    # Case 2: Confidently nominal, low tracking error, and clear of neighbors
     healthy_nominal = (nom_prob >= cfg.confident_prob) and (pos_err <= cfg.wake_pos_err)
 
     if (fault_localized or healthy_nominal) and min_d >= cfg.d_margin:
@@ -164,7 +171,6 @@ class RandomProbingPlanner:
                 probing_active=False,
             )
 
-        # Pick uniformly among non-zero probing primitives (1..6)
         action_idx = int(self.rng.integers(1, 7))
         return PlanResult(
             action_idx=action_idx,
@@ -175,7 +181,7 @@ class RandomProbingPlanner:
 
 
 class ActiveMCTSPlanner:
-    """Shallow belief-space MCTS planner maximizing hidden-thruster info gain subject to clearance."""
+    """s-FEAST-style chance-constrained belief-space MCTS planner for hidden-thruster fault ID."""
 
     def __init__(
         self,
@@ -196,7 +202,6 @@ class ActiveMCTSPlanner:
         self.n_actions = len(PROBING_PRIMITIVES)
         self.transition_matrix = build_transition_matrix(self.n_modes, self.belief_cfg.stay_prob)
 
-        # Fast internal proxy controller constants for inlined rollout physics
         proxy = PDController(params=self.params)
         self._B = self.alloc_matrix
         self._B_pinv = self.params.allocation_pinv
@@ -214,24 +219,27 @@ class ActiveMCTSPlanner:
         self._inv_v_var = 1.0 / (self.belief_cfg.vel_sigma**2)
         self._inv_w_var = 1.0 / (self.belief_cfg.omega_sigma**2)
         self._min_prob = self.belief_cfg.min_prob
+        self._d_safe = self.cfg.d_min + self.cfg.pos_uncertainty_buf
+        # Precomputed (13, 5) matrix collapsing 13-mode belief -> [Nom, T0, T1, T2, T3] in 1 dot op
+        m2t = np.zeros((self.n_modes, 5), dtype=np.float64)
+        m2t[0, 0] = 1.0
+        for t_i in range(4):
+            m2t[1 + 3 * t_i : 1 + 3 * (t_i + 1), t_i + 1] = 1.0
+        self._mode_to_thr = m2t
         self.rng = np.random.default_rng(seed)
 
     def reset(self, seed: int | None = None) -> None:
         if seed is not None:
             self.rng = np.random.default_rng(seed)
 
-    def _simulate_step(
+    def _predict_13_modes(
         self,
         state: np.ndarray,
-        belief: np.ndarray,
         action_idx: int,
         nom_ref: np.ndarray,
         nom_acc: np.ndarray,
-        neighbor_pos: np.ndarray,
-        true_mode: int,
-        w_ig_eff: float,
-    ) -> tuple[np.ndarray, np.ndarray, float, float]:
-        """Fast inlined dt_plan belief-state rollout step across all 13 hypotheses."""
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """Vectorized RK2 propagation across all 13 hypotheses -> (px, py, psi, vx, vy, omega)."""
         off = PROBING_PRIMITIVES[action_idx]
         px, py, psi, vx, vy, omega = (
             float(state[0]),
@@ -249,7 +257,6 @@ class ActiveMCTSPlanner:
         c_psi = np.cos(psi)
         s_psi = np.sin(psi)
 
-        # Inlined body-frame PD + feedforward proxy command u_cmd in R^4
         epx = rx - px
         epy = ry - py
         evx = rvx - vx
@@ -276,25 +283,23 @@ class ActiveMCTSPlanner:
 
         bp = self._B_pinv
         um = self._u_max
-        u0 = max(-um, min(um, bp[0, 0] * fx_b_des + bp[0, 1] * fy_b_des + bp[0, 2] * tau_des))
-        u1 = max(-um, min(um, bp[1, 0] * fx_b_des + bp[1, 1] * fy_b_des + bp[1, 2] * tau_des))
-        u2 = max(-um, min(um, bp[2, 0] * fx_b_des + bp[2, 1] * fy_b_des + bp[2, 2] * tau_des))
-        u3 = max(-um, min(um, bp[3, 0] * fx_b_des + bp[3, 1] * fy_b_des + bp[3, 2] * tau_des))
-        u_cmd = np.array([u0, u1, u2, u3], dtype=np.float64)
+        u_cmd = np.array(
+            [
+                max(-um, min(um, bp[0, 0] * fx_b_des + bp[0, 1] * fy_b_des + bp[0, 2] * tau_des)),
+                max(-um, min(um, bp[1, 0] * fx_b_des + bp[1, 1] * fy_b_des + bp[1, 2] * tau_des)),
+                max(-um, min(um, bp[2, 0] * fx_b_des + bp[2, 1] * fy_b_des + bp[2, 2] * tau_des)),
+                max(-um, min(um, bp[3, 0] * fx_b_des + bp[3, 1] * fy_b_des + bp[3, 2] * tau_des)),
+            ],
+            dtype=np.float64,
+        )
 
-        # Midpoint (RK2) step across all 13 hypotheses simultaneously
         dt = self.cfg.dt_plan
         half_dt = 0.5 * dt
-        u_eff = self.hypotheses * u_cmd[None, :]  # (13, 4)
-        wrench = u_eff @ self._B.T                # (13, 3)
-        fx_b = wrench[:, 0]
-        fy_b = wrench[:, 1]
-        tau = wrench[:, 2]
+        wrench = (self.hypotheses * u_cmd[None, :]) @ self._B.T  # (13, 3)
+        fx_b, fy_b, tau = wrench[:, 0], wrench[:, 1], wrench[:, 2]
 
-        fx_w1 = c_psi * fx_b - s_psi * fy_b
-        fy_w1 = s_psi * fx_b + c_psi * fy_b
-        ax1 = (fx_w1 + self._dist_x - self._drag_lin * vx) * self._inv_mass
-        ay1 = (fy_w1 + self._dist_y - self._drag_lin * vy) * self._inv_mass
+        ax1 = (c_psi * fx_b - s_psi * fy_b + self._dist_x - self._drag_lin * vx) * self._inv_mass
+        ay1 = (s_psi * fx_b + c_psi * fy_b + self._dist_y - self._drag_lin * vy) * self._inv_mass
         al1 = (tau - self._drag_ang * omega) * self._inv_inertia
 
         psi_m = psi + half_dt * omega
@@ -304,26 +309,63 @@ class ActiveMCTSPlanner:
 
         cm = np.cos(psi_m)
         sm = np.sin(psi_m)
-        fx_w2 = cm * fx_b - sm * fy_b
-        fy_w2 = sm * fx_b + cm * fy_b
-        ax2 = (fx_w2 + self._dist_x - self._drag_lin * vx_m) * self._inv_mass
-        ay2 = (fy_w2 + self._dist_y - self._drag_lin * vy_m) * self._inv_mass
+        ax2 = (cm * fx_b - sm * fy_b + self._dist_x - self._drag_lin * vx_m) * self._inv_mass
+        ay2 = (sm * fx_b + cm * fy_b + self._dist_y - self._drag_lin * vy_m) * self._inv_mass
         al2 = (tau - self._drag_ang * om_m) * self._inv_inertia
 
+        px_next = px + dt * vx_m
+        py_next = py + dt * vy_m
+        psi_next = ((psi + dt * om_m + np.pi) % (2.0 * np.pi)) - np.pi
         vx_next = vx + dt * ax2
         vy_next = vy + dt * ay2
         om_next = omega + dt * al2
+        return px_next, py_next, psi_next, vx_next, vy_next, om_next
+
+    def _action_violation_prob(
+        self,
+        state: np.ndarray,
+        belief: np.ndarray,
+        action_idx: int,
+        nom_ref: np.ndarray,
+        nom_acc: np.ndarray,
+        neighbor_pos: np.ndarray,
+    ) -> float:
+        """Compute s-FEAST belief-weighted clearance-violation probability P_viol(a) across all 13 modes."""
+        px_n, py_n, _, _, _, _ = self._predict_13_modes(state, action_idx, nom_ref, nom_acc)
+        dx0 = float(neighbor_pos[0, 0]) - px_n
+        dy0 = float(neighbor_pos[0, 1]) - py_n
+        dx1 = float(neighbor_pos[1, 0]) - px_n
+        dy1 = float(neighbor_pos[1, 1]) - py_n
+        min_d = np.sqrt(np.minimum(dx0 * dx0 + dy0 * dy0, dx1 * dx1 + dy1 * dy1))  # (13,)
+        viol_mask = (min_d < self._d_safe).astype(np.float64)
+        return float(np.dot(belief, viol_mask))
+
+    def _simulate_step(
+        self,
+        state: np.ndarray,
+        belief: np.ndarray,
+        action_idx: int,
+        nom_ref: np.ndarray,
+        nom_acc: np.ndarray,
+        neighbor_pos: np.ndarray,
+        true_mode: int,
+        w_ig_eff: float,
+    ) -> tuple[np.ndarray, np.ndarray, float, float]:
+        """Fast inlined dt_plan belief-state rollout step across all 13 hypotheses."""
+        px_n, py_n, psi_n, vx_next, vy_next, om_next = self._predict_13_modes(
+            state, action_idx, nom_ref, nom_acc
+        )
 
         tm = true_mode
-        px_next = px + dt * float(vx_m[tm])
-        py_next = py + dt * float(vy_m[tm])
-        psi_next = ((psi + dt * float(om_m[tm]) + np.pi) % (2.0 * np.pi)) - np.pi
+        px_next = float(px_n[tm])
+        py_next = float(py_n[tm])
+        psi_next = float(psi_n[tm])
         next_state = np.array(
             [px_next, py_next, psi_next, float(vx_next[tm]), float(vy_next[tm]), float(om_next[tm])],
             dtype=np.float64,
         )
 
-        # Fast 13-mode Bayes update
+        # 13-mode Bayes update
         b_pred = belief @ self.transition_matrix
         dvx = float(vx_next[tm]) - vx_next
         dvy = float(vy_next[tm]) - vy_next
@@ -336,29 +378,36 @@ class ActiveMCTSPlanner:
         next_belief = np.maximum(next_belief, self._min_prob)
         next_belief /= float(np.sum(next_belief))
 
-        # Information gain = entropy reduction on the 13-mode belief
-        h_before = -float(np.sum(belief * np.log(np.maximum(belief, 1e-12))))
-        h_after = -float(np.sum(next_belief * np.log(np.maximum(next_belief, 1e-12))))
-        info_gain = h_before - h_after if h_before > h_after else 0.0
+        # Information gain: combine 5-way thruster-localization entropy drop + 13-mode entropy drop
+        m_before = belief @ self._mode_to_thr
+        m_after = next_belief @ self._mode_to_thr
+        ht_before = -float(np.sum(m_before * np.log(np.maximum(m_before, 1e-12))))
+        ht_after = -float(np.sum(m_after * np.log(np.maximum(m_after, 1e-12))))
+        hm_before = -float(np.sum(belief * np.log(np.maximum(belief, 1e-12))))
+        hm_after = -float(np.sum(next_belief * np.log(np.maximum(next_belief, 1e-12))))
+        info_gain = max(0.0, ht_before - ht_after) + 0.5 * max(0.0, hm_before - hm_after)
 
-        # Tracking + clearance costs
+        # Tracking cost
         dpx = px_next - float(nom_ref[0])
         dpy = py_next - float(nom_ref[1])
         pos_err_sq = dpx * dpx + dpy * dpy
         dyaw = ((psi_next - float(nom_ref[2]) + np.pi) % (2.0 * np.pi)) - np.pi
         yaw_err_sq = dyaw * dyaw
 
-        dx0 = float(neighbor_pos[0, 0]) - px_next
-        dy0 = float(neighbor_pos[0, 1]) - py_next
-        dx1 = float(neighbor_pos[1, 0]) - px_next
-        dy1 = float(neighbor_pos[1, 1]) - py_next
-        d = float(np.sqrt(min(dx0 * dx0 + dy0 * dy0, dx1 * dx1 + dy1 * dy1)))
-        if d >= self.cfg.d_margin:
-            clr_pen = 0.0
-        else:
-            clr_pen = self.cfg.w_clearance * ((self.cfg.d_margin - d) ** 2)
-            if d < self.cfg.d_min:
-                clr_pen += 200.0 * ((self.cfg.d_min - d) ** 2 + 0.25)
+        # Belief-weighted chance-constraint penalty + soft clearance barrier
+        dx0 = float(neighbor_pos[0, 0]) - px_n
+        dy0 = float(neighbor_pos[0, 1]) - py_n
+        dx1 = float(neighbor_pos[1, 0]) - px_n
+        dy1 = float(neighbor_pos[1, 1]) - py_n
+        min_d_all = np.sqrt(np.minimum(dx0 * dx0 + dy0 * dy0, dx1 * dx1 + dy1 * dy1))
+        p_viol = float(np.dot(belief, (min_d_all < self._d_safe).astype(np.float64)))
+        d = float(min_d_all[tm])
+
+        clr_pen = 0.0
+        if d < self.cfg.d_margin:
+            clr_pen += self.cfg.w_clearance * ((self.cfg.d_margin - d) ** 2)
+        if p_viol > self.cfg.risk_budget:
+            clr_pen += 250.0 * (p_viol - self.cfg.risk_budget + 0.15)
 
         reward = (
             w_ig_eff * info_gain
@@ -375,7 +424,7 @@ class ActiveMCTSPlanner:
         ref_states_horizon: np.ndarray,
         ref_acc_horizon: np.ndarray,
     ) -> PlanResult:
-        """Run belief-space MCTS and return the optimal probing OFFSET [dx, dy, dpsi]."""
+        """Run s-FEAST chance-constrained belief-space MCTS and return probing OFFSET."""
         agent_state = states[self.agent_idx]
         nom_ref_0 = ref_states_horizon[0, self.agent_idx]
         neighbor_idxs = [i for i in range(states.shape[0]) if i != self.agent_idx]
@@ -389,6 +438,7 @@ class ActiveMCTSPlanner:
                 probing_offset=PROBING_PRIMITIVES[0].copy(),
                 expected_info_gain=0.0,
                 probing_active=False,
+                violation_prob=0.0,
             )
 
         if not need_probe:
@@ -401,6 +451,27 @@ class ActiveMCTSPlanner:
         for d in range(self.cfg.depth):
             t_ahead = (d + 1) * self.cfg.dt_plan
             neighbor_traj[d] = states[neighbor_idxs, 0:2] + states[neighbor_idxs, 3:5] * t_ahead
+
+        # s-FEAST root chance-constraint filter: prune actions with P_viol(a) > risk_budget
+        root_p_viol = np.array(
+            [
+                self._action_violation_prob(
+                    agent_state,
+                    belief,
+                    a,
+                    ref_states_horizon[0, self.agent_idx],
+                    ref_acc_horizon[0, self.agent_idx],
+                    neighbor_traj[0],
+                )
+                for a in range(self.n_actions)
+            ],
+            dtype=np.float64,
+        )
+        safe_root_actions = [a for a in range(self.n_actions) if root_p_viol[a] <= self.cfg.risk_budget]
+        if not safe_root_actions:
+            # Fallback: pick the minimum-risk action(s) if all actions exceed the risk budget
+            min_r = float(np.min(root_p_viol))
+            safe_root_actions = [a for a in range(self.n_actions) if root_p_viol[a] <= min_r + 1e-6]
 
         root = _MCTSNode()
         root_ig_sum = np.zeros(self.n_actions, dtype=np.float64)
@@ -417,17 +488,17 @@ class ActiveMCTSPlanner:
             first_ig = 0.0
 
             for d in range(self.cfg.depth):
-                if len(node.children) < self.n_actions:
-                    for a in range(self.n_actions):
-                        if a not in node.children:
-                            action = a
-                            node.children[a] = _MCTSNode()
-                            break
+                avail = safe_root_actions if d == 0 else list(range(self.n_actions))
+                untried = [a for a in avail if a not in node.children]
+                if untried:
+                    action = untried[0]
+                    node.children[action] = _MCTSNode()
                 else:
                     log_n = np.log(node.visits + 1.0)
                     best_score = -1e18
-                    action = 0
-                    for a, child in node.children.items():
+                    action = avail[0]
+                    for a in avail:
+                        child = node.children[a]
                         score = child.q_value + self.cfg.ucb_c * np.sqrt(log_n / (child.visits + 1e-9))
                         if score > best_score:
                             best_score = score
@@ -463,7 +534,7 @@ class ActiveMCTSPlanner:
                 root_ig_sum[first_action] += first_ig
                 root_ig_cnt[first_action] += 1
 
-        best_action = max(root.children.items(), key=lambda kv: kv[1].q_value)[0]
+        best_action = max(safe_root_actions, key=lambda a: root.children[a].q_value if a in root.children else -1e18)
         exp_ig = (
             float(root_ig_sum[best_action] / root_ig_cnt[best_action])
             if root_ig_cnt[best_action] > 0
@@ -474,4 +545,5 @@ class ActiveMCTSPlanner:
             probing_offset=PROBING_PRIMITIVES[best_action].copy(),
             expected_info_gain=exp_ig,
             probing_active=(best_action != 0 and w_ig_eff > 0.0),
+            violation_prob=float(root_p_viol[best_action]),
         )

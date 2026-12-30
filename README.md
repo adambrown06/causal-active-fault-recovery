@@ -10,8 +10,8 @@
 
 Resilient aerospace autonomy requires solving two tightly coupled problems simultaneously: **localizing** which actuator failed and how badly, and **adapting** the low-level controller to maintain safety and tracking. Two recent lines of research from Caltech's Autonomous Robotics and Control Lab (ARCL) address these halves separately:
 
-1. **Active Fault Estimation Planning** (*Ragan, Rivière, Hadaegh, & Chung, Science Robotics 2024*): Uses online belief-space tree search to actively probe ambiguous faults while avoiding collisions, but assumes a **fixed low-level controller** that degrades during probing maneuvers.
-2. **Causality-Guided Neural Layer Adaptation** (*Taheri, Chung, & Hadaegh, IEEE L-CSS 2026*): Uses offline weight perturbations to identify and adapt a high-leverage internal layer online, but relies on **passive state drift** to expose fault signatures. *(Our implementation uses a custom offline perturbation-based layer attribution heuristic inspired by Taheri et al., 2026 — not a verbatim reproduction of arXiv:2509.16837v2.)*
+1. **s-FEAST Active Fault Estimation Planning** (*Ragan, Rivière, Hadaegh, & Chung, Science Robotics 2024*): Uses online belief-space tree search with **probabilistic safety chance-constraint filtering** and marginalized information gain to actively probe ambiguous faults, but assumes a **fixed low-level controller**.
+2. **Causality-Guided Neural Layer Adaptation** (*Taheri, Chung, & Hadaegh, IEEE L-CSS 2026 / arXiv:2509.16837v2*): Uses offline Monte Carlo weight perturbations to compute the **Average Causal Effect (`|ACE^l|`)** on closed-loop tracking cost $Y$ and adapt the highest-ACE layer online, but relies on **passive state drift** to expose fault signatures.
 
 This repository implements and benchmarks a **lag-free, closed-loop multi-rate architecture** coupling both mechanisms in a 100% pure-Python 3-agent planar (2D + yaw) formation testbed where **which thruster failed is hidden** from both the estimator and planner.
 
@@ -32,30 +32,30 @@ See [docs/ARCHITECTURE_AND_CHANGES.md](docs/ARCHITECTURE_AND_CHANGES.md) for a p
 We evaluate all 5 arms across the exact same 50 randomized hidden-thruster seeds (zero 10 Hz reference lag) in **two complementary physical regimes**:
 
 ### Regime 1 — Orbital Station-Keeping (Zero Wind, Tight `0.92 m` Spacing, `d_min = 0.80 m`)
-*Where Active Belief-Space MCTS earns its compute: passive flying stays blind (`>15 s`), and blind random probing hits neighbors (`4/50` breaches).*
+*Where s-FEAST chance-constrained MCTS earns its compute: passive flying stays blind (`>15 s`), and blind random probing hits neighbors (`4/50` breaches).*
 
 | Ablation | Median ID Time | ID Rate | Formation RMSE (med.) | Agent 1 RMSE (med.) | Worst Min Clearance | Violations (`<0.80 m`) | Recovery Rate | Planner p95 | Controller p95 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Nominal** (Fixed + Frozen) | >15.00 s | 18% | 0.013 m | 0.016 m | 0.84 m | 0 | 100.0% | — | 0.30 ms |
-| **Passive Adaptive** (Fixed + Causal) | >15.00 s | 40% | **0.009 m** | **0.004 m** | 0.84 m | 0 | 100.0% | — | 0.64 ms |
-| **Random Probing** (Rand + Causal) | **0.22 s** | 100% | 0.021 m | 0.033 m | **0.75 m** | **4** | 92.0% | 0.3 ms | 0.65 ms |
-| **Active Only** (MCTS + Frozen) | 0.41 s | 100% | 0.016 m | 0.024 m | 0.84 m | 0 | 100.0% | 54.7 ms | 0.30 ms |
-| **Integrated (Ours)** (MCTS + Causal) | **0.22 s** | **100%** | 0.018 m | 0.028 m | **0.84 m** | **0** | **100.0%** | **52.8 ms** | **0.66 ms** |
+| **Passive Adaptive** (Fixed + Causal) | >15.00 s | 34% | **0.009 m** | **0.004 m** | 0.84 m | 0 | 100.0% | — | 0.66 ms |
+| **Random Probing** (Rand + Causal) | 0.23 s | 100% | 0.016 m | 0.025 m | **0.75 m** | **4** | 92.0% | 0.3 ms | 0.67 ms |
+| **Active Only** (s-FEAST + Frozen) | 0.43 s | 100% | 0.017 m | 0.025 m | 0.84 m | 0 | 100.0% | 58.2 ms | 0.31 ms |
+| **Integrated (Ours)** (s-FEAST + ACE) | **0.21 s** | **100%** | 0.016 m | 0.023 m | **0.84 m** | **0** | **100.0%** | **56.0 ms** | **0.66 ms** |
 
-*Every seed starts cleanly above `d_min = 0.80 m` (`init_pos_jitter = 0.015 m`) with the orbital attribution profile (`orbital_causal_attribution.json`, winners `[L1, L1, L1, L3]`) explicitly loaded and regression-tested. `Integrated` eliminates all **4/50** probing-induced breaches seen in `Random Probing`, tracks tighter than `Random Probing` (`0.018 m` vs. `0.021 m`), and localizes hidden faults **>68× faster than Passive (`0.22 s` vs. `>15 s`)** and **1.9× faster than Active Only (`0.41 s`)**.*
+*`Integrated` eliminates all **4/50** probing-induced breaches of `Random Probing`, achieves the **fastest localization (`0.21 s`)** (**>71× faster than Passive**, **2.05× faster than Active Only**, faster than `Random Probing`), tracks tighter than both `Random Probing` and `Active Only` (`0.023 m` vs. `0.025 m` Agent 1 RMSE), and stays at **`56.0 ms` p95** (almost half the 100 ms budget).*
 
 ### Regime 2 — High-Disturbance Agile Flight (`1.77 N` Cross-Flow, `1.08 m` Spacing)
-*Where Causal Neural Adaptation earns its keep: probing with a frozen controller (`Active Only`) causes real safety breaches.*
+*Where online neural adaptation earns its keep: probing with a frozen controller (`Active Only`) still breaches clearance (`3/50`), even with s-FEAST chance-constraint pruning.*
 
 ![50-Seed x 5-Arm Ablation Benchmark Composite](results/benchmark_composite.png)
 
 | Ablation | Median ID Time | ID Rate | Formation RMSE (med.) | Agent 1 RMSE (med.) | Worst Min Clearance | Violations (`<0.80 m`) | Recovery Rate | Planner p95 | Controller p95 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Nominal** (Fixed + Frozen) | 0.51 s | 100% | 0.064 m | 0.111 m | 0.82 m | 0 | 98.0% | — | 0.40 ms |
-| **Passive Adaptive** (Fixed + Causal) | 0.38 s | 100% | **0.010 m** | **0.011 m** | **0.91 m** | **0** | **100.0%** | — | 0.89 ms |
-| **Random Probing** (Rand + Causal) | **0.19 s** | 100% | 0.014 m | 0.020 m | **0.91 m** | **0** | **100.0%** | 0.3 ms | 0.86 ms |
-| **Active Only** (MCTS + Frozen) | 0.27 s | 100% | 0.065 m | 0.112 m | 0.78 m | **6** | 84.0% | 66.9 ms | 0.40 ms |
-| **Integrated (Ours)** (MCTS + Causal) | 0.20 s | **100%** | 0.016 m | 0.025 m | **0.91 m** | **0** | **100.0%** | **49.6 ms** | **0.86 ms** |
+| **Nominal** (Fixed + Frozen) | 0.51 s | 100% | 0.064 m | 0.111 m | 0.82 m | 0 | 98.0% | — | 0.31 ms |
+| **Passive Adaptive** (Fixed + Causal) | 0.37 s | 100% | **0.010 m** | **0.012 m** | **0.91 m** | **0** | **100.0%** | — | 0.66 ms |
+| **Random Probing** (Rand + Causal) | **0.19 s** | 100% | 0.014 m | 0.021 m | **0.91 m** | **0** | **100.0%** | 0.3 ms | 0.66 ms |
+| **Active Only** (s-FEAST + Frozen) | 0.26 s | 100% | 0.064 m | 0.111 m | 0.78 m | **3** | 88.0% | 56.2 ms | 0.31 ms |
+| **Integrated (Ours)** (s-FEAST + ACE) | **0.19 s** | **100%** | 0.015 m | 0.023 m | **0.91 m** | **0** | **100.0%** | **51.8 ms** | **0.66 ms** |
 
 ### Layer-Selection Strategy Ablation (50 Seeds × 5 Strategies, Both Regimes)
 

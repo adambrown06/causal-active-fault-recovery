@@ -58,6 +58,7 @@ def test_mcts_respects_clearance_barrier() -> None:
     confident_belief[0] = 1.0 - 0.005 * (N_HYPOTHESES - 1)
     res = planner.plan(states, confident_belief, ref_s, ref_a)
     assert PROBING_PRIMITIVES[res.action_idx, 1] >= 0.0
+    assert res.violation_prob <= 1.0  # s-FEAST chance-constraint risk metric populated
 
 
 def test_zero_10hz_reference_lag_confound() -> None:

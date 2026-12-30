@@ -1,9 +1,15 @@
-"""Offline interventional perturbation-based causal layer attribution (Taheri et al., 2026 style).
+"""Offline Average Causal Effect (ACE) layer attribution following Taheri, Chung, & Hadaegh (2026).
 
-Unlike first-order gradient magnitude (which only measures local instantaneous sensitivity),
-interventional causal attribution directly perturbs each layer's weights offline
-`do(W_l <- W_l + delta)` at matched L2 perturbation norm and measures the actual
-closed-loop effect on faulted vehicle trajectories across all 4 thrusters.
+Reference: arXiv:2509.16837v2, "Closing the Loop Inside Neural Networks: Causality-Guided
+Layer Adaptation for Fault Recovery Control" (IEEE Control Systems Letters, 2026).
+
+Exact counterfactual ACE formulation on integrated closed-loop tracking cost Y:
+    Y(W) = (1 / T) * integral_0^T ||e_pos(t)||^2 dt   (closed-loop tracking MSE under fault)
+    ACE^l = | E[ Y | do(W^l = W^l_0 + delta^l) ] - E[ Y | do(W^l = W^l_0) ] |
+
+where delta^l is a Monte Carlo weight intervention on layer l at matched perturbation norm,
+holding all other layers fixed. The layer with the highest |ACE^l| has the strongest causal
+leverage over closed-loop fault recovery and is selected for online adaptation.
 """
 
 from __future__ import annotations
@@ -22,14 +28,14 @@ from env.formation import FormationConfig, formation_reference
 DEFAULT_ATTRIBUTION_PATH = Path(__file__).resolve().parent / "weights" / "causal_attribution.json"
 
 
-def _rollout_faulted_agent(
+def _rollout_tracking_cost(
     mlp: MLPController,
     fault: FaultSpec,
-    duration: float = 4.0,
+    duration: float = 3.5,
     params: AgentParams | None = None,
     formation: FormationConfig | None = None,
-) -> tuple[np.ndarray, float]:
-    """Run a deterministic noiseless closed-loop rollout of Agent 0 under a thruster fault."""
+) -> float:
+    """Compute integrated closed-loop tracking MSE Y = (1/T) sum ||p(t) - p_ref(t)||^2."""
     params = params or AgentParams()
     formation = formation or FormationConfig()
     B = params.allocation_matrix
@@ -41,7 +47,6 @@ def _rollout_faulted_agent(
     eta = fault.effectiveness_vector
     u = np.zeros(4, dtype=np.float64)
 
-    traj = np.zeros((n_steps, 3), dtype=np.float64)  # [px, py, psi]
     sq_err = 0.0
     for k in range(n_steps):
         t = k * dt
@@ -50,39 +55,34 @@ def _rollout_faulted_agent(
             u = mlp.compute_action(state, rs[0], ra[0])
         state = rk4_step(state, u, eta, dt, params=params, alloc_matrix=B)
         rs_next, _ = formation_reference(t + dt, formation)
-        traj[k] = state[0:3]
         sq_err += float(np.sum((state[0:2] - rs_next[0, 0:2]) ** 2))
 
-    rmse = float(np.sqrt(sq_err / n_steps))
-    return traj, rmse
+    return sq_err / n_steps
 
 
 def compute_interventional_attribution(
     weights_path: str | Path = DEFAULT_WEIGHTS_PATH,
     save_path: str | Path = DEFAULT_ATTRIBUTION_PATH,
-    n_perturbations: int = 16,
+    n_perturbations: int = 20,
     perturbation_norm: float = 0.25,
+    params: AgentParams | None = None,
+    formation: FormationConfig | None = None,
     seed: int = 0,
     verbose: bool = True,
 ) -> dict:
-    """Measure closed-loop Average Causal Effect (ACE) of perturbing each MLP layer offline.
+    """Compute Monte Carlo Average Causal Effect (ACE^l) on closed-loop tracking cost Y.
 
     For each thruster fault (T0..T3 x {50%, 100%} loss) and each layer l in {0, 1, 2}:
-      1. Run baseline unperturbed closed-loop rollout -> traj_0, rmse_0.
-      2. Sample `n_perturbations` unit-norm random perturbations (dW_l, db_l) scaled to
-         exact L2 norm `perturbation_norm` (matched across all 3 layers).
-      3. Apply intervention do(theta_l <- theta_l + delta) and run closed-loop rollout.
-      4. Record:
-         - ace_traj: mean L2 trajectory shift ||traj_do - traj_0|| (causal controllability)
-         - best_rmse_gain: max positive RMSE reduction (rmse_0 - rmse_do) (recovery leverage)
-         - composite_score: ace_traj + 2.0 * best_rmse_gain
-
-    Saves the calibrated ranking to `save_path`.
+      1. Compute baseline cost Y_0 = E[Y | do(W^l = W^l_0)].
+      2. Sample `n_perturbations` unit-norm weight interventions delta^l scaled to
+         matched L2 norm `perturbation_norm`.
+      3. Compute intervened cost Y_1 = E[Y | do(W^l = W^l_0 + delta^l)].
+      4. ACE^l = |Y_1 - Y_0|.
     """
     rng = np.random.default_rng(seed)
-    mlp = MLPController.load(weights_path)
-    params = AgentParams()
-    formation = FormationConfig()
+    params = params or AgentParams()
+    formation = formation or FormationConfig()
+    mlp = MLPController.load(weights_path, params=params)
 
     test_faults = [
         FaultSpec(agent_idx=0, thruster_idx=t_idx, onset_time=0.0, loss_fraction=loss)
@@ -90,13 +90,12 @@ def compute_interventional_attribution(
         for loss in (0.50, 1.00)
     ]
 
-    ace_traj_per_thr = np.zeros((4, 3), dtype=np.float64)
-    rmse_gain_per_thr = np.zeros((4, 3), dtype=np.float64)
+    ace_per_thr = np.zeros((4, 3), dtype=np.float64)
     counts = np.zeros(4, dtype=np.int32)
 
     for fault in test_faults:
         mlp.reset_to_nominal()
-        base_traj, base_rmse = _rollout_faulted_agent(mlp, fault, duration=3.5, params=params, formation=formation)
+        y_base = _rollout_tracking_cost(mlp, fault, duration=3.5, params=params, formation=formation)
         t_idx = fault.thruster_idx
         counts[t_idx] += 1
 
@@ -106,8 +105,7 @@ def compute_interventional_attribution(
             w_size = mlp.weights[l].size
             total_size = w_size + mlp.biases[l].size
 
-            shifts = []
-            gains = []
+            y_do = []
             for _ in range(n_perturbations):
                 vec = rng.normal(0.0, 1.0, size=total_size)
                 vec = vec * (perturbation_norm / (np.linalg.norm(vec) + 1e-12))
@@ -118,37 +116,26 @@ def compute_interventional_attribution(
                 mlp.weights[l] = mlp.nominal_weights[l] + dw
                 mlp.biases[l] = mlp.nominal_biases[l] + db
 
-                pert_traj, pert_rmse = _rollout_faulted_agent(
-                    mlp, fault, duration=3.5, params=params, formation=formation
-                )
-                shift = float(np.sqrt(np.mean(np.sum((pert_traj[:, 0:2] - base_traj[:, 0:2]) ** 2, axis=1))))
-                shifts.append(shift)
-                gains.append(max(0.0, base_rmse - pert_rmse))
+                y_do.append(_rollout_tracking_cost(mlp, fault, duration=3.5, params=params, formation=formation))
 
-            ace_traj_per_thr[t_idx, l] += float(np.mean(shifts))
-            rmse_gain_per_thr[t_idx, l] += float(np.max(gains))
+            # Exact counterfactual ACE^l = | E[Y | do(W^l + delta)] - Y_base |
+            ace_per_thr[t_idx, l] += abs(float(np.mean(y_do)) - y_base)
 
-    ace_traj_per_thr /= counts[:, None]
-    rmse_gain_per_thr /= counts[:, None]
-    composite_per_thr = ace_traj_per_thr + 2.0 * rmse_gain_per_thr
-
-    overall_ace = np.mean(ace_traj_per_thr, axis=0)
-    overall_gain = np.mean(rmse_gain_per_thr, axis=0)
-    overall_score = np.mean(composite_per_thr, axis=0)
-    selected_layer = int(np.argmax(overall_score))
-    selected_per_thr = [int(np.argmax(composite_per_thr[t])) for t in range(4)]
+    ace_per_thr /= counts[:, None]
+    overall_ace = np.mean(ace_per_thr, axis=0)
+    selected_layer = int(np.argmax(overall_ace))
+    selected_per_thr = [int(np.argmax(ace_per_thr[t])) for t in range(4)]
 
     result = {
-        "method": "offline_interventional_weight_perturbation",
+        "method": "monte_carlo_average_causal_effect_tracking_cost",
+        "reference": "Taheri, Chung, & Hadaegh (2026), arXiv:2509.16837v2",
         "perturbation_norm": perturbation_norm,
         "n_perturbations_per_fault": n_perturbations,
-        "overall_ace_traj": [round(float(x), 5) for x in overall_ace],
-        "overall_best_rmse_gain": [round(float(x), 5) for x in overall_gain],
-        "overall_causal_scores": [round(float(x), 5) for x in overall_score],
+        "overall_causal_scores": [round(float(x), 6) for x in overall_ace],
         "selected_layer": selected_layer,
         "selected_layer_per_thruster": selected_per_thr,
         "per_thruster_scores": {
-            f"T{t}": [round(float(x), 5) for x in composite_per_thr[t]] for t in range(4)
+            f"T{t}": [round(float(x), 6) for x in ace_per_thr[t]] for t in range(4)
         },
     }
 
@@ -157,15 +144,12 @@ def compute_interventional_attribution(
     save_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
 
     if verbose:
-        print("\nOffline Interventional Causal Attribution (matched L2 perturbation eps =", perturbation_norm, "):")
+        print(f"\nOffline Counterfactual ACE^l on Closed-Loop Tracking Cost Y (eps={perturbation_norm}, N={n_perturbations}):")
         for l in range(3):
             mark = " <-- SELECTED" if l == selected_layer else ""
-            print(
-                f"  Layer {l + 1}: ACE_traj={overall_ace[l]:.4f} m | "
-                f"Max_RMSE_Gain={overall_gain[l]:.4f} m | Score={overall_score[l]:.4f}{mark}"
-            )
-        print(f"  Per-thruster winners: {selected_per_thr}")
-        print(f"Saved causal attribution profile -> {save_path}")
+            print(f"  Layer {l + 1}: |ACE^{l + 1}| = {overall_ace[l]:.6f} m^2{mark}")
+        print(f"  Per-thruster ACE winners: {selected_per_thr}")
+        print(f"Saved ACE attribution profile -> {save_path}")
 
     return result
 

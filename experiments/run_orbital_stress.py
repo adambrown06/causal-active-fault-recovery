@@ -43,7 +43,7 @@ ORBITAL_FORMATION = FormationConfig(
 )
 ORBITAL_MCTS = MCTSConfig(
     depth=3,
-    n_rollouts=60,
+    n_rollouts=48,
     w_info_gain=12.0,
     w_clearance=65.0,
     d_min=0.80,
@@ -96,12 +96,14 @@ def ensure_orbital_models() -> None:
         print(f"Saved orbital MLP -> {ORBITAL_WEIGHTS} (val RMSE={val_rmse:.4f} N)")
 
     if not ORBITAL_ATTRIB.exists():
-        print("Calibrating offline interventional causal attribution for orbital MLP...")
+        print("Calibrating offline counterfactual ACE causal attribution for orbital MLP...")
         compute_interventional_attribution(
             weights_path=ORBITAL_WEIGHTS,
             save_path=ORBITAL_ATTRIB,
-            n_perturbations=12,
+            n_perturbations=20,
             perturbation_norm=0.25,
+            params=ORBITAL_PARAMS,
+            formation=ORBITAL_FORMATION,
             seed=101,
             verbose=True,
         )

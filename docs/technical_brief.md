@@ -29,26 +29,26 @@ Autonomous multi-agent spacecraft and aerial formations must survive sudden actu
 ## 3. Two-Regime Quantitative Results (50 Seeds × 5 Arms, Hidden Thruster T0–T3)
 
 ### Regime 1: Orbital Station-Keeping (Zero Wind, Tight `0.92 m` Spacing, `d_min = 0.80 m`)
-*Where Active MCTS clearly beats both Passive Adaptation and Random Probing (clean v3 rerun with `ORBITAL_ATTRIB` verified & `0` initial spawn violations):*
+*Where s-FEAST chance-constrained MCTS clearly beats Passive, Active Only, and Random Probing (v4):*
 
 | Ablation | Median ID Time | ID Rate | Formation RMSE | Worst Min Clearance | Violations (`<0.80 m`) | Recovery Rate | Planner p95 | Controller p95 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
 | Nominal | >15.00 s | 18% | 0.013 m | 0.84 m | 0 | 100.0% | — | 0.30 ms |
-| Passive Adaptive | >15.00 s | 40% | **0.009 m** | 0.84 m | 0 | 100.0% | — | 0.64 ms |
-| Random Probing | **0.22 s** | 100% | 0.021 m | **0.75 m** | **4** | 92.0% | 0.3 ms | 0.65 ms |
-| Active Only | 0.41 s | 100% | 0.016 m | 0.84 m | 0 | 100.0% | 54.7 ms | 0.30 ms |
-| **Integrated (Ours)** | **0.22 s** | **100%** | 0.018 m | **0.84 m** | **0** | **100.0%** | **52.8 ms** | **0.66 ms** |
+| Passive Adaptive | >15.00 s | 34% | **0.009 m** | 0.84 m | 0 | 100.0% | — | 0.66 ms |
+| Random Probing | 0.23 s | 100% | 0.016 m | **0.75 m** | **4** | 92.0% | 0.3 ms | 0.67 ms |
+| Active Only | 0.43 s | 100% | 0.017 m | 0.84 m | 0 | 100.0% | 58.2 ms | 0.31 ms |
+| **Integrated (Ours)** | **0.21 s** | **100%** | 0.016 m | **0.84 m** | **0** | **100.0%** | **56.0 ms** | **0.66 ms** |
 
 ### Regime 2: High-Disturbance Agile Flight (`1.77 N` Cross-Flow, `1.08 m` Spacing)
-*Where Causal Neural Adaptation eliminates probing-induced breaches in `Active Only`:*
+*Where online neural adaptation eliminates probing-induced breaches in `Active Only` (s-FEAST pruning cuts `Active Only` breaches `6 → 3`, coupling drops them `3 → 0`):*
 
 | Ablation | Median ID Time | Formation RMSE (med.) | Agent 1 RMSE (med.) | Worst Min Clearance | Violations (`<0.80 m`) | Recovery Rate | Planner p95 | Controller p95 |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Nominal | 0.51 s | 0.064 m | 0.111 m | 0.82 m | 0 | 98.0% | — | 0.40 ms |
-| Passive Adaptive | 0.38 s | **0.010 m** | **0.011 m** | **0.91 m** | **0** | **100.0%** | — | 0.89 ms |
-| Random Probing | **0.19 s** | 0.014 m | 0.020 m | **0.91 m** | **0** | **100.0%** | 0.3 ms | 0.86 ms |
-| Active Only | 0.27 s | 0.065 m | 0.112 m | 0.78 m | **6** | 84.0% | 66.9 ms | 0.40 ms |
-| **Integrated (Ours)** | 0.20 s | 0.016 m | 0.025 m | **0.91 m** | **0** | **100.0%** | **49.6 ms** | **0.86 ms** |
+| Nominal | 0.51 s | 0.064 m | 0.111 m | 0.82 m | 0 | 98.0% | — | 0.31 ms |
+| Passive Adaptive | 0.37 s | **0.010 m** | **0.012 m** | **0.91 m** | **0** | **100.0%** | — | 0.66 ms |
+| Random Probing | **0.19 s** | 0.014 m | 0.021 m | **0.91 m** | **0** | **100.0%** | 0.3 ms | 0.66 ms |
+| Active Only | 0.26 s | 0.064 m | 0.111 m | 0.78 m | **3** | 88.0% | 56.2 ms | 0.31 ms |
+| **Integrated (Ours)** | **0.19 s** | 0.015 m | 0.023 m | **0.91 m** | **0** | **100.0%** | **51.8 ms** | **0.66 ms** |
 
 **Key Takeaways & Honest Scope Boundaries:**
 1. **Coupling eliminates probing-induced violations:** Even with zero 10 Hz reference lag, `Active Only` breaches `d_min = 0.80 m` in **6/50 trials** (`84%` recovery). Coupling with causal adaptation (`Integrated`) achieves **0/50 breaches**, **100% recovery**, and **4.1× lower RMSE** (`0.016 m` vs. `0.065 m`).
