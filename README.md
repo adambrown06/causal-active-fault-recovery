@@ -2,7 +2,7 @@
 
 **An Honest Two-Regime Study of Coupled Chance-Constrained Active Fault Probing (10 Hz) and Signed-ACE Neural Layer Adaptation (50 Hz) for Hidden-Thruster Multi-Agent Formations**
 
-![3-panel lag-free v4 demo on Seed 23 (hidden T0, 82.7% loss): Nominal (0.177 m RMSE) vs. Active Only (0.78 m safety breach) vs. Integrated (0.018 m RMSE, 1.05 m safe)](results/demo_preview.gif)
+![3-panel lag-free v4 demo on Seed 23 (hidden T0, 82.7% loss): Nominal (0.177 m RMSE) vs. Active Only (0.78 m safety breach) vs. Integrated (0.027 m RMSE, 1.04 m safe)](results/demo_preview.gif)
 
 > **Interactive Backend Inspector:** Open [docs/interactive_inspector.html](docs/interactive_inspector.html) locally in any browser to scrub both the **Orbital Station-Keeping (Seed 12)** and **Agile Cross-Flow (Seed 23)** runs in slow motion and click any agent or layer (`10 Hz MCTS`, `20 Hz Bayes`, `50 Hz Causal MLP`, `100 Hz Plant`) to inspect exact live calculations.
 
