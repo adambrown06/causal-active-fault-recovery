@@ -29,17 +29,15 @@ Autonomous multi-agent spacecraft and aerial formations must survive sudden actu
 ## 3. Two-Regime Quantitative Results (50 Seeds × 5 Arms, Hidden Thruster T0–T3)
 
 ### Regime 1: Orbital Station-Keeping (Zero Wind, Tight `0.92 m` Spacing, `d_min = 0.80 m`)
-*Where Active MCTS clearly beats both Passive Adaptation and Random Probing:*
+*Where Active MCTS clearly beats both Passive Adaptation and Random Probing (clean v3 rerun with `ORBITAL_ATTRIB` verified & `0` initial spawn violations):*
 
-| Ablation | Median ID Time | ID Rate | Formation RMSE | Violations (`<0.80 m`) | Recovery Rate | Planner p95 | Controller p95 |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| Nominal | >15.00 s | 18% | 0.013 m | 1* | 98.0% | — | 0.37 ms |
-| Passive Adaptive | >15.00 s | 38% | **0.009 m** | 1* | 98.0% | — | 0.84 ms |
-| Random Probing | 0.26 s | 100% | 0.019 m | **5** | 90.0% | 0.3 ms | 0.81 ms |
-| Active Only | 0.40 s | 100% | 0.016 m | 1* | 98.0% | 66.7 ms | 0.37 ms |
-| **Integrated (Ours)** | **0.20 s** | **100%** | 0.017 m | **1*** | **98.0%** | **62.5 ms** | **0.83 ms** |
-
-*\*1 shared seed starts below `0.80 m` from initial spawn jitter across all 5 arms (`0` probing-induced breaches for `Integrated` vs. `4` for `Random Probing`).*
+| Ablation | Median ID Time | ID Rate | Formation RMSE | Worst Min Clearance | Violations (`<0.80 m`) | Recovery Rate | Planner p95 | Controller p95 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Nominal | >15.00 s | 18% | 0.013 m | 0.84 m | 0 | 100.0% | — | 0.30 ms |
+| Passive Adaptive | >15.00 s | 40% | **0.009 m** | 0.84 m | 0 | 100.0% | — | 0.64 ms |
+| Random Probing | **0.22 s** | 100% | 0.021 m | **0.75 m** | **4** | 92.0% | 0.3 ms | 0.65 ms |
+| Active Only | 0.41 s | 100% | 0.016 m | 0.84 m | 0 | 100.0% | 54.7 ms | 0.30 ms |
+| **Integrated (Ours)** | **0.22 s** | **100%** | 0.018 m | **0.84 m** | **0** | **100.0%** | **52.8 ms** | **0.66 ms** |
 
 ### Regime 2: High-Disturbance Agile Flight (`1.77 N` Cross-Flow, `1.08 m` Spacing)
 *Where Causal Neural Adaptation eliminates probing-induced breaches in `Active Only`:*

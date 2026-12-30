@@ -19,7 +19,13 @@ from control.pd_controller import extract_body_features
 from env.dynamics import AgentParams, saturate_thrust
 
 
-LAYER_SELECTION_MODES = ("interventional_causal", "gradient_norm", "last_layer", "all_layers")
+LAYER_SELECTION_MODES = (
+    "interventional_causal",   # per-thruster winner from offline perturbation attribution
+    "global_causal",           # single global winner ignoring thruster ID (isolates conditioning value)
+    "gradient_norm",           # online first-order gradient-magnitude heuristic
+    "last_layer",              # output-layer-only adaptation (Layer 3)
+    "all_layers",              # adapts all 3 layers simultaneously
+)
 
 
 @dataclass(frozen=True)
@@ -71,10 +77,10 @@ class CausalLayerAdapter:
         self.params = params or mlp.params
         self.B = self.params.allocation_matrix
 
-        # Load offline interventional causal attribution profile
+        # Load offline perturbation-based attribution profile (inspired by Taheri et al., 2026)
         if attribution_profile is not None:
             self.attribution_profile = attribution_profile
-        elif self.cfg.selection_mode == "interventional_causal":
+        elif self.cfg.selection_mode in ("interventional_causal", "global_causal"):
             self.attribution_profile = load_causal_attribution(DEFAULT_ATTRIBUTION_PATH)
         else:
             self.attribution_profile = {
@@ -99,7 +105,7 @@ class CausalLayerAdapter:
         self.mlp.reset_to_nominal()
         self.ema_scores = (
             self.static_causal_scores.copy()
-            if self.cfg.selection_mode == "interventional_causal"
+            if self.cfg.selection_mode in ("interventional_causal", "global_causal")
             else np.zeros(3, dtype=np.float64)
         )
         self.last_diag = None
@@ -140,6 +146,10 @@ class CausalLayerAdapter:
                 l_star = self.per_thruster_layers[localized_thruster]
             else:
                 l_star = self.default_causal_layer
+            return [l_star], l_star, self.static_causal_scores.copy()
+
+        if mode == "global_causal":
+            l_star = self.default_causal_layer
             return [l_star], l_star, self.static_causal_scores.copy()
 
         if mode == "last_layer":

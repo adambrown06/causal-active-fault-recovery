@@ -109,7 +109,8 @@ def ensure_orbital_models() -> None:
 
 def _run_orbital_job(args: tuple[str, int]) -> EpisodeMetrics:
     ablation, seed = args
-    # Use the calibrated orbital attribution profile via default loader override
+    # Explicitly pass ORBITAL_ATTRIB so the orbital run uses orbital layer winners ([0, 0, 0, 2])
+    # and init_pos_jitter=0.015 so every seed starts legally clear of d_min = 0.80 m.
     res = run_episode(
         ablation=ablation,
         seed=seed,
@@ -118,6 +119,8 @@ def _run_orbital_job(args: tuple[str, int]) -> EpisodeMetrics:
         mcts_cfg=ORBITAL_MCTS,
         adapter_cfg=CausalAdapterConfig(selection_mode="interventional_causal"),
         weights_path=ORBITAL_WEIGHTS,
+        attribution_path=ORBITAL_ATTRIB,
+        init_pos_jitter=0.015,
         record_trace=False,
     )
     assert isinstance(res, EpisodeMetrics)

@@ -15,6 +15,7 @@ import time
 import numpy as np
 
 from control.causal_adapter import CausalAdapterConfig, CausalLayerAdapter
+from control.causal_attribution import DEFAULT_ATTRIBUTION_PATH, load_causal_attribution
 from control.mlp_controller import MLPController
 from control.train_nominal_mlp import DEFAULT_WEIGHTS_PATH
 from env.dynamics import AgentParams
@@ -104,6 +105,8 @@ def run_episode(
     adapter_cfg: CausalAdapterConfig | None = None,
     belief_cfg: BeliefFilterConfig | None = None,
     weights_path=DEFAULT_WEIGHTS_PATH,
+    attribution_path=DEFAULT_ATTRIBUTION_PATH,
+    init_pos_jitter: float = 0.03,
 ) -> EpisodeMetrics | EpisodeTrace:
     """Execute one closed-loop episode under one of the 5 ablation arms."""
     if ablation not in ABLATION_MODES:
@@ -132,11 +135,17 @@ def run_episode(
         fault=fault,
         seed=seed,
     )
-    obs = env.reset(seed=seed, fault=fault)
+    obs = env.reset(seed=seed, fault=fault, init_pos_jitter=init_pos_jitter)
 
     mlp_nom = MLPController.load(weights_path, params=params)
     mlp_a0 = MLPController.load(weights_path, params=params)
-    adapter = CausalLayerAdapter(mlp_a0, cfg=adapter_cfg, params=params)
+    attrib_profile = load_causal_attribution(attribution_path)
+    adapter = CausalLayerAdapter(
+        mlp_a0,
+        cfg=adapter_cfg,
+        params=params,
+        attribution_profile=attrib_profile,
+    )
 
     # Hidden-thruster 13-mode Bayes filter (never receives fault.thruster_idx)
     bf = FaultBeliefFilter(agent_idx=0, params=params, cfg=belief_cfg)

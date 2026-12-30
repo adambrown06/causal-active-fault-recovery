@@ -11,7 +11,7 @@
 Resilient aerospace autonomy requires solving two tightly coupled problems simultaneously: **localizing** which actuator failed and how badly, and **adapting** the low-level controller to maintain safety and tracking. Two recent lines of research from Caltech's Autonomous Robotics and Control Lab (ARCL) address these halves separately:
 
 1. **Active Fault Estimation Planning** (*Ragan, Rivière, Hadaegh, & Chung, Science Robotics 2024*): Uses online belief-space tree search to actively probe ambiguous faults while avoiding collisions, but assumes a **fixed low-level controller** that degrades during probing maneuvers.
-2. **Causality-Guided Neural Layer Adaptation** (*Taheri, Chung, & Hadaegh, IEEE L-CSS 2026*): Uses offline interventional weight perturbations to identify and adapt only the highest-causal-leverage internal layer online, but relies on **passive state drift** to expose fault signatures.
+2. **Causality-Guided Neural Layer Adaptation** (*Taheri, Chung, & Hadaegh, IEEE L-CSS 2026*): Uses offline weight perturbations to identify and adapt a high-leverage internal layer online, but relies on **passive state drift** to expose fault signatures. *(Our implementation uses a custom offline perturbation-based layer attribution heuristic inspired by Taheri et al., 2026 — not a verbatim reproduction of arXiv:2509.16837v2.)*
 
 This repository implements and benchmarks a **lag-free, closed-loop multi-rate architecture** coupling both mechanisms in a 100% pure-Python 3-agent planar (2D + yaw) formation testbed where **which thruster failed is hidden** from both the estimator and planner.
 
@@ -32,17 +32,17 @@ See [docs/ARCHITECTURE_AND_CHANGES.md](docs/ARCHITECTURE_AND_CHANGES.md) for a p
 We evaluate all 5 arms across the exact same 50 randomized hidden-thruster seeds (zero 10 Hz reference lag) in **two complementary physical regimes**:
 
 ### Regime 1 — Orbital Station-Keeping (Zero Wind, Tight `0.92 m` Spacing, `d_min = 0.80 m`)
-*Where Active Belief-Space MCTS earns its compute: passive flying stays blind, and blind random probing hits neighbors.*
+*Where Active Belief-Space MCTS earns its compute: passive flying stays blind (`>15 s`), and blind random probing hits neighbors (`4/50` breaches).*
 
-| Ablation | Median ID Time | ID Rate | Formation RMSE (med.) | Agent 1 RMSE (med.) | Violations (`<0.80 m`) | Recovery Rate | Planner p95 | Controller p95 |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Nominal** (Fixed + Frozen) | >15.00 s | 18% | 0.013 m | 0.016 m | 1* | 98.0% | — | 0.37 ms |
-| **Passive Adaptive** (Fixed + Causal) | >15.00 s | 38% | **0.009 m** | **0.004 m** | 1* | 98.0% | — | 0.84 ms |
-| **Random Probing** (Rand + Causal) | 0.26 s | 100% | 0.019 m | 0.030 m | **5** | 90.0% | 0.3 ms | 0.81 ms |
-| **Active Only** (MCTS + Frozen) | 0.40 s | 100% | 0.016 m | 0.024 m | 1* | 98.0% | 66.7 ms | 0.37 ms |
-| **Integrated (Ours)** (MCTS + Causal) | **0.20 s** | **100%** | 0.017 m | 0.027 m | **1*** | **98.0%** | **62.5 ms** | **0.83 ms** |
+| Ablation | Median ID Time | ID Rate | Formation RMSE (med.) | Agent 1 RMSE (med.) | Worst Min Clearance | Violations (`<0.80 m`) | Recovery Rate | Planner p95 | Controller p95 |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Nominal** (Fixed + Frozen) | >15.00 s | 18% | 0.013 m | 0.016 m | 0.84 m | 0 | 100.0% | — | 0.30 ms |
+| **Passive Adaptive** (Fixed + Causal) | >15.00 s | 40% | **0.009 m** | **0.004 m** | 0.84 m | 0 | 100.0% | — | 0.64 ms |
+| **Random Probing** (Rand + Causal) | **0.22 s** | 100% | 0.021 m | 0.033 m | **0.75 m** | **4** | 92.0% | 0.3 ms | 0.65 ms |
+| **Active Only** (MCTS + Frozen) | 0.41 s | 100% | 0.016 m | 0.024 m | 0.84 m | 0 | 100.0% | 54.7 ms | 0.30 ms |
+| **Integrated (Ours)** (MCTS + Causal) | **0.22 s** | **100%** | 0.018 m | 0.028 m | **0.84 m** | **0** | **100.0%** | **52.8 ms** | **0.66 ms** |
 
-*\*1 shared seed (`0.75 m`) starts below `0.80 m` from initial spawn jitter across all 5 arms; `Integrated` incurs **0 probing-induced violations** vs. **4** for `Random Probing`, while localizing hidden faults **>75× faster than Passive (`0.20 s` vs. `>15 s`)**, **2× faster than Active Only (`0.40 s`)**, and **23% faster than Random Probing (`0.26 s`)**.*
+*Every seed starts cleanly above `d_min = 0.80 m` (`init_pos_jitter = 0.015 m`) with the orbital attribution profile (`orbital_causal_attribution.json`, winners `[L1, L1, L1, L3]`) explicitly loaded and regression-tested. `Integrated` eliminates all **4/50** probing-induced breaches seen in `Random Probing`, tracks tighter than `Random Probing` (`0.018 m` vs. `0.021 m`), and localizes hidden faults **>68× faster than Passive (`0.22 s` vs. `>15 s`)** and **1.9× faster than Active Only (`0.41 s`)**.*
 
 ### Regime 2 — High-Disturbance Agile Flight (`1.77 N` Cross-Flow, `1.08 m` Spacing)
 *Where Causal Neural Adaptation earns its keep: probing with a frozen controller (`Active Only`) causes real safety breaches.*
@@ -57,16 +57,19 @@ We evaluate all 5 arms across the exact same 50 randomized hidden-thruster seeds
 | **Active Only** (MCTS + Frozen) | 0.27 s | 100% | 0.065 m | 0.112 m | 0.78 m | **6** | 84.0% | 66.9 ms | 0.40 ms |
 | **Integrated (Ours)** (MCTS + Causal) | 0.20 s | **100%** | 0.016 m | 0.025 m | **0.91 m** | **0** | **100.0%** | **49.6 ms** | **0.86 ms** |
 
-### Layer-Selection Strategy Ablation (30 Seeds, Integrated Loop)
+### Layer-Selection Strategy Ablation (50 Seeds × 5 Strategies, Both Regimes)
 
-Comparing offline interventional weight-perturbation attribution (`interventional_causal`) against local online gradient magnitude (`gradient_norm`), output-layer only (`last_layer`), and full-network adaptation (`all_layers`):
+Testing whether **thruster-conditioned offline layer selection** (`interventional_causal`) outperforms a fixed global winner (`global_causal`), local online gradient norm (`gradient_norm`), output-layer only (`last_layer`), or full-network adaptation (`all_layers`):
 
-| Layer Strategy | Median ID Time | Formation RMSE (med.) | Agent 1 RMSE (med.) | Worst Min Clearance | Violations | Recovery Rate | Controller p95 |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| **Interventional Causal** (offline perturbation) | 0.20 s | 0.017 m | 0.025 m | 0.91 m | 0 | 100.0% | **0.69 ms** |
-| **Gradient Norm** (online heuristic) | 0.18 s | 0.015 m | 0.021 m | 0.91 m | 0 | 100.0% | 0.82 ms |
-| **Last Layer Only** (Layer 3 baseline) | 0.20 s | 0.017 m | 0.025 m | 0.91 m | 0 | 100.0% | 0.70 ms |
-| **All Layers** (full MLP update) | 0.19 s | 0.015 m | 0.022 m | 0.91 m | 0 | 100.0% | 0.82 ms |
+| Layer Strategy | Orbital ID / RMSE / Viols / p95 | Agile Wind ID / RMSE / Viols / p95 |
+| :--- | :---: | :---: |
+| **Interventional Causal** (per-thruster) | 0.22 s / 0.018 m / 0 / **0.69 ms** | 0.20 s / 0.016 m / 0 / **0.64 ms** |
+| **Global Causal** (single winner) | 0.22 s / 0.017 m / 0 / **0.68 ms** | 0.20 s / 0.016 m / 0 / **0.64 ms** |
+| **Gradient Norm** (online heuristic) | 0.21 s / **0.016 m** / 0 / 0.75 ms | 0.18 s / **0.015 m** / 0 / 0.72 ms |
+| **Last Layer Only** (Layer 3 baseline) | 0.22 s / 0.017 m / 0 / **0.68 ms** | 0.20 s / 0.016 m / 0 / 0.65 ms |
+| **All Layers** (full MLP update) | **0.19 s** / 0.019 m / 0 / 0.77 ms | **0.18 s** / **0.015 m** / 0 / 0.74 ms |
+
+**Honest finding:** On a shallow 3-layer planar MLP (`13 → 32 → 32 → 4`), **all 5 layer-selection strategies achieve 100% recovery and 0/50 violations** and cluster within `0.002–0.003 m` RMSE of each other (near the `0.010 m` position sensor noise floor). Thruster-conditioned offline selection does **not** yet demonstrate an accuracy advantage over `last_layer` or `gradient_norm` on this 3-layer benchmark—it only removes per-step gradient-scoring overhead (`0.64–0.69 ms` vs. `0.72–0.77 ms`). Testing Taheri et al.'s (2026) exact causal metric on deeper nonlinear policies / 6-DOF dynamics is the natural next research step.
 
 ### Key Findings & Honest Limitations
 * **Probing without adaptation still causes real safety breaches (even with zero reference lag):** `Active Only` triggers **6/50 clearance violations** (`0.78 m < 0.80 m`) and **84% recovery**. Coupling MCTS with online causal layer adaptation (`Integrated`) eliminates all violations (**0/50**), restores **100% recovery**, and cuts formation RMSE by **4.1×** (`0.065 m → 0.016 m`).

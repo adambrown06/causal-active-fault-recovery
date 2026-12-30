@@ -152,3 +152,33 @@ def test_all_layer_selection_modes_execute_cleanly() -> None:
         u, diag = ad.compute_action_and_adapt(s, r, localized_thruster=1, enable_adaptation=True)
         assert u.shape == (4,)
         assert diag.adapted
+
+
+def test_run_episode_honors_custom_attribution_path() -> None:
+    """Regression test: orbital runs must never silently fall back to the windy attribution JSON."""
+    from experiments.run_orbital_stress import ORBITAL_ATTRIB, ORBITAL_FORMATION, ORBITAL_MCTS, ORBITAL_PARAMS, ORBITAL_WEIGHTS
+    from experiments.runner import EpisodeTrace, run_episode
+
+    fault = FaultSpec(agent_idx=0, thruster_idx=1, onset_time=2.0, loss_fraction=0.80)
+    tr = run_episode(
+        ablation="passive_adaptive",
+        seed=0,
+        fault=fault,
+        post_fault_window=3.0,
+        record_trace=True,
+        params=ORBITAL_PARAMS,
+        formation=ORBITAL_FORMATION,
+        mcts_cfg=ORBITAL_MCTS,
+        weights_path=ORBITAL_WEIGHTS,
+        attribution_path=ORBITAL_ATTRIB,
+        init_pos_jitter=0.015,
+    )
+    assert isinstance(tr, EpisodeTrace)
+    # In orbital_causal_attribution.json, T1 winner is Layer 0 (Layer 1 in 1-based naming),
+    # whereas in the windy profile T1 winner is Layer 2 (Layer 3 in 1-based naming).
+    post_layers = tr.selected_layers[tr.times >= 2.5]
+    adapted_layers = post_layers[post_layers >= 0]
+    assert len(adapted_layers) > 0
+    assert np.any(adapted_layers == 0), (
+        f"Expected Layer 0 from orbital_causal_attribution.json for T1, got {np.unique(adapted_layers)}"
+    )
