@@ -439,8 +439,8 @@ def main() -> None:
     )
     sc_windy = record_scenario(
         name="agile_wind",
-        label="Agile Cross-Flow Flight (1.77 N Wind, Seed 49 — Hidden T0 89.4% Loss)",
-        seed=49,
+        label="Agile Cross-Flow Flight (1.77 N Wind, Seed 23 — Hidden T0 82.7% Loss)",
+        seed=23,
         params=AgentParams(),
         formation=FormationConfig(),
         mcts_cfg=MCTSConfig(),

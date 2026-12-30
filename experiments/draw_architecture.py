@@ -156,13 +156,13 @@ def draw_architecture_overview(out_path: Path = RESULTS_DIR / "architecture_over
         y=0.55,
         w=0.38,
         h=0.29,
-        title="Active Belief-Space MCTS Planner",
+        title="s-FEAST Belief-Space MCTS Planner",
         lines=[
-            "• Shallow tree search (depth 3, 60 rollouts, UCB1)",
-            "• 9 probing primitives (yaw, diagonals, evasion)",
-            "• Reward: Info Gain ΔH(b) − Track − Clearance Barrier",
+            "• Shallow tree search (depth 3, 48 rollouts, UCB1)",
+            "• Chance-constraint filter: prunes P_viol(a) > 0.05",
+            "• Reward: Thruster + Mode ΔH(b) − Track − Barrier",
             "• Dual-control gate: stops once P(T*) ≥ 0.92",
-            "• Runtime: 49.6 ms p95  (budget: 100 ms)",
+            "• Runtime: 51.8–56.0 ms p95  (budget: 100 ms)",
         ],
         fc="#eff6ff",
         ec="#2563eb",
@@ -215,13 +215,13 @@ def draw_architecture_overview(out_path: Path = RESULTS_DIR / "architecture_over
         y=0.08,
         w=0.38,
         h=0.29,
-        title="Interventional Causal MLP",
+        title="Counterfactual ACE Causal MLP",
         lines=[
             "• 3-layer MLP (13 → 32 → 32 → 4), body-frame features",
-            "• Offline weight perturbation selects highest-ACE layer",
+            "• Offline Monte Carlo |ACE^l| selects causal layer",
             "• Composite sliding-surface + belief wrench deficit",
             "• Bounded rank-1 update + L2-ball clip + ±6 N clip",
-            "• Runtime: 0.86 ms p95  (budget: 20 ms)",
+            "• Runtime: 0.66 ms p95  (budget: 20 ms)",
         ],
         fc="#ecfdf5",
         ec="#059669",
@@ -380,8 +380,8 @@ def draw_mechanism_internals(out_path: Path = RESULTS_DIR / "mechanism_internals
         ax.text(cx, cy - 0.004, lbl, ha="center", va="center", fontsize=7.4, fontweight="bold", color="#0f172a", zorder=5)
 
     steps_2 = [
-        (0.35, "60 Rollouts × Depth 3 (49.6 ms p95)", "Sample latent mode m ~ b(k), roll forward\nRK2 physics, measure entropy drop ΔH(b)"),
-        (0.19, "Dual-Control Reward & Barrier", "R = w_IG·ΔH − w_tr·||e||² − Barrier(d < 0.80 m)\nRejects any probe toward close neighbors"),
+        (0.35, "48 Rollouts × Depth 3 (51.8–56.0 ms)", "Sample latent mode m ~ b(k), roll forward\nRK2 physics, marginalized thruster + mode ΔH"),
+        (0.19, "s-FEAST Chance-Constraint Filter", "Hard-prunes root actions with P_viol(a) > 0.05\n(d_safe = 0.83 m incl. 3σ noise buffer)"),
         (0.06, "Smart Gating → Lag-Free Output", "Outputs ONLY offset [Δx, Δy, Δψ];\nauto-disables probing once P(T*) ≥ 0.92"),
     ]
     _arrow(ax, (0.50, 0.56), (0.50, 0.495), color="#2563eb", lw=1.8)
@@ -413,12 +413,12 @@ def draw_mechanism_internals(out_path: Path = RESULTS_DIR / "mechanism_internals
         ax.text(lx, 0.712, ll, ha="center", va="center", fontsize=7.6, fontweight="bold", color="#0f172a", zorder=5)
         if i < 3:
             _arrow(ax, (lx + 0.095, 0.712), (layer_x[i + 1] - 0.095, 0.712), color="#475569", lw=1.5)
-    ax.text(0.50, 0.595, "Offline perturbation do(W_l + δ) picks causal layer (T0→L1, T1–T3→L3)", ha="center", va="center", fontsize=7.4, fontweight="bold", color="#047857")
+    ax.text(0.50, 0.595, "Offline |ACE^l| = |E[Y|do(W^l+δ)] − E[Y|do(W^l)]| selects causal layer", ha="center", va="center", fontsize=7.2, fontweight="bold", color="#047857")
 
     steps_3 = [
         (0.39, "Composite Fault-Recovery Loss", "Sliding tracking residual + belief-weighted\nwrench deficit via B_eff = B · diag(E[η|b])"),
         (0.22, "Single-Layer Bounded Update", "Rank-1 gradient step on ONLY winning layer;\nL2-ball projection around nominal anchor"),
-        (0.06, "Safe Real-Time Actuation (0.86 ms)", "Clipped to ±6 N; 4-thruster X-rig stays\nfull rank-3 even under 100% single loss"),
+        (0.06, "Safe Real-Time Actuation (0.66 ms)", "Clipped to ±6 N; 4-thruster X-rig stays\nfull rank-3 even under 100% single loss"),
     ]
     _arrow(ax, (0.50, 0.57), (0.50, 0.525), color="#059669", lw=1.8)
     for idx, (y0, hdr, txt) in enumerate(steps_3):

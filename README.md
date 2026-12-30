@@ -2,9 +2,9 @@
 
 **Coupled Online Belief-Space Tree Planning (10 Hz) and Interventional Causality-Guided Neural Layer Adaptation (50 Hz) for Hidden-Thruster Multi-Agent Fault Recovery**
 
-![3-panel lag-free demo on Seed 49 (hidden T0, 89.4% loss): Nominal (0.182 m RMSE) vs. Active Only (0.79 m safety breach) vs. Integrated (0.023 m RMSE, 1.03 m safe)](results/demo_preview.gif)
+![3-panel lag-free v4 demo on Seed 23 (hidden T0, 82.7% loss): Nominal (0.177 m RMSE) vs. Active Only (0.77 m safety breach) vs. Integrated (0.017 m RMSE, 1.05 m safe)](results/demo_preview.gif)
 
-> **Interactive Backend Inspector:** Open [docs/interactive_inspector.html](docs/interactive_inspector.html) locally in any browser to scrub both the **Orbital Station-Keeping (Seed 12)** and **Agile Cross-Flow (Seed 49)** runs in slow motion and click any agent or layer (`10 Hz MCTS`, `20 Hz Bayes`, `50 Hz Causal MLP`, `100 Hz Plant`) to inspect exact live calculations.
+> **Interactive Backend Inspector:** Open [docs/interactive_inspector.html](docs/interactive_inspector.html) locally in any browser to scrub both the **Orbital Station-Keeping (Seed 12)** and **Agile Cross-Flow (Seed 23)** v4 runs in slow motion and click any agent or layer (`10 Hz s-FEAST`, `20 Hz Bayes`, `50 Hz ACE Causal MLP`, `100 Hz Plant`) to inspect exact live calculations.
 
 ## Motivation & Research Gap
 

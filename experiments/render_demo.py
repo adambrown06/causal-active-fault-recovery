@@ -40,9 +40,9 @@ def _draw_agent(ax, state: np.ndarray, color: str, label: str, is_faulted: bool 
 
 
 def render_three_panel(
-    seed: int = 49,
-    t_start: float = 2.2,
-    t_end: float = 11.2,
+    seed: int = 23,
+    t_start: float = 2.0,
+    t_end: float = 11.0,
     out_mp4: Path = OUT_MP4,
     out_gif: Path = OUT_GIF,
     fps: int = 15,
@@ -91,8 +91,8 @@ def render_three_panel(
 
     panels = [
         (tr_nom, "Nominal\n(Live 50 Hz Ref + Frozen MLP)", "#94a3b8"),
-        (tr_act, "Active Only\n(10 Hz MCTS + Frozen MLP)", "#f97316"),
-        (tr_int, "Integrated (Ours)\n(10 Hz MCTS + Interventional Causal NN)", "#3b82f6"),
+        (tr_act, "Active Only\n(s-FEAST MCTS + Frozen MLP)", "#f97316"),
+        (tr_int, "Integrated (Ours)\n(s-FEAST MCTS + Counterfactual ACE)", "#3b82f6"),
     ]
     thr_labels = ["Nom", "T0", "T1", "T2", "T3"]
     true_bar = fault.thruster_idx + 1
@@ -112,7 +112,7 @@ def render_three_panel(
             else f"t = {t:5.2f} s  |  Nominal Formation Flight (Hidden fault hits at t = {fault.onset_time:.2f} s | Seed {seed})"
         )
         fig.suptitle(
-            f"Causal Fault Recovery Meets Active Planning (v2)   —   {status}",
+            f"Causal Fault Recovery Meets Active Planning (v4)   —   {status}",
             color="#f8fafc" if not fault_on else "#fca5a5",
             fontsize=12.2,
             fontweight="bold",
