@@ -13,7 +13,7 @@ Resilient aerospace autonomy requires solving two coupled problems: **localizing
 1. **s-FEAST Active Fault Estimation** (*Ragan, Rivière, Hadaegh, & Chung, Science Robotics 2024*): Uses online belief-space tree search with probabilistic safety constraints to actively probe ambiguous faults, but assumes a **fixed low-level controller**. *(Our 10 Hz planner implements a lightweight, laptop-speed multi-step (`0.30 s`) chance-constrained MCTS inspired by s-FEAST—not the full continuous POMCPOW / concentration-inequality framework of the paper—and uses an inlined fixed-PD rollout proxy in `_predict_13_modes` rather than rolling out the adapting MLP.)*
 2. **Causality-Guided Neural Layer Adaptation** (*Taheri, Chung, & Hadaegh, IEEE L-CSS 2026 / arXiv:2509.16837v2*): Uses offline causal layer attribution to select an internal layer for online adaptation, but relies on **passive state drift** to expose faults. *(Implemented verbatim from Section III-B Eq. (4) in `control/causal_attribution.py` with $N=120$ paired Gaussian perturbations $\Delta_\ell^{(j)} \sim \mathcal{N}(0, 0.03^2 I)$ on $W_\ell$, standard errors, and $\ell^* = \arg\min_\ell \widehat{\mathrm{ACE}}_\ell$.)*
 
-This repository couples both ideas into a **lag-free, 100% pure-Python 3-agent planar (2D + yaw) MVP** (`env/dynamics.py`: rigid-body dynamics with linear drag `drag_lin=0.20, drag_ang=0.05`; no Clohessy–Wiltshire orbital terms) where **which of the 4 thrusters failed is hidden** from both the estimator and planner. Because every single-thruster failure on the 4-thruster X-rig leaves $\operatorname{rank}(B) = 3$, we also benchmark directly against the **classical control-theoretic baseline: 20 Hz online Recursive Least Squares (RLS) + 50 Hz damped pseudoinverse control allocation (`rls_alloc`)**.
+This repository couples both ideas into a **lag-free, 100% pure-Python 3-agent planar (2D + yaw) MVP** (`env/dynamics.py`: rigid-body dynamics with linear drag `drag_lin=0.20, drag_ang=0.05`; no Clohessy–Wiltshire orbital terms) where **which of the 4 thrusters failed is hidden** from both the estimator and planner. Because every single-thruster failure on the 4-thruster X-rig leaves $\mathrm{rank}(B) = 3$, we also benchmark directly against the **classical control-theoretic baseline: 20 Hz online Recursive Least Squares (RLS) + 50 Hz damped pseudoinverse control allocation (`rls_alloc`)**.
 
 ---
 
@@ -82,7 +82,7 @@ Comparing all 5 layer-selection strategies under identical `Integrated` loops wi
 * **Honest architectural & scope limitations:**
   1. **Decoupled planner rollout model:** `ActiveMCTSPlanner._predict_13_modes` rolls out an inlined fixed-PD proxy rather than the adapting MLP, so the planner does not yet model the coupled probing–adaptation transient.
   2. **Shallow 3-layer MLP ceiling:** In Zero-Wind, all three Eq. (4) ACE scores are positive with L1 and L2 within 1 SE; across both regimes, `last_layer` and `gradient_norm` match or edge out `Eq. (4) ACE` by `0.001–0.003 m` on median RMSE.
-  3. **Full-rank linear plant:** Single-thruster loss preserves $\operatorname{rank}(B)=3$, which is why classical `RLS + Alloc` is so strong under wind; neural adaptation's true advantage requires nonlinear/unmodeled dynamics or rank-deficient faults.
+  3. **Full-rank linear plant:** Single-thruster loss preserves $\mathrm{rank}(B)=3$, which is why classical `RLS + Alloc` is so strong under wind; neural adaptation's true advantage requires nonlinear/unmodeled dynamics or rank-deficient faults.
 
 ---
 
