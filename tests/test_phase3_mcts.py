@@ -58,7 +58,26 @@ def test_mcts_respects_clearance_barrier() -> None:
     confident_belief[0] = 1.0 - 0.005 * (N_HYPOTHESES - 1)
     res = planner.plan(states, confident_belief, ref_s, ref_a)
     assert PROBING_PRIMITIVES[res.action_idx, 1] >= 0.0
-    assert res.violation_prob <= 1.0  # s-FEAST chance-constraint risk metric populated
+    # Verify the 0.30 s chance filter actually detects high violation risk on the inward south primitive (idx 8)
+    neighbor_traj = np.zeros((mcts_cfg.depth, 2, 2), dtype=np.float64)
+    for d in range(mcts_cfg.depth):
+        t_ahead = (d + 1) * mcts_cfg.dt_plan
+        neighbor_traj[d] = states[[1, 2], 0:2] + states[[1, 2], 3:5] * t_ahead
+    p_south = planner._action_horizon_violation_prob(
+        states[0], confident_belief, 8, ref_s, ref_a, neighbor_traj
+    )
+    assert p_south > 0.5, f"Expected high violation prob driving into south neighbor, got {p_south:.3f}"
+    assert res.violation_prob <= p_south
+
+
+def test_rls_control_allocation_baseline_recovers_hidden_fault() -> None:
+    """Classical RLS + control allocation baseline must recover cleanly on full-rank single-thruster loss."""
+    fault = FaultSpec(agent_idx=0, thruster_idx=2, onset_time=3.0, loss_fraction=0.75)
+    m_rls = run_episode("rls_alloc", seed=5, fault=fault, post_fault_window=10.0)
+    assert isinstance(m_rls, EpisodeMetrics)
+    assert not m_rls.clearance_violation
+    assert m_rls.recovered
+    assert m_rls.formation_rmse_m < 0.03, f"RLS baseline RMSE unexpectedly high: {m_rls.formation_rmse_m:.4f} m"
 
 
 def test_zero_10hz_reference_lag_confound() -> None:

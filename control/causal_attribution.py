@@ -70,7 +70,7 @@ def _rollout_error_norm(
 def compute_interventional_attribution(
     weights_path: str | Path = DEFAULT_WEIGHTS_PATH,
     save_path: str | Path = DEFAULT_ATTRIBUTION_PATH,
-    n_perturbations: int = 30,
+    n_perturbations: int = 120,
     rho: float = 0.03,
     params: AgentParams | None = None,
     formation: FormationConfig | None = None,
@@ -79,9 +79,9 @@ def compute_interventional_attribution(
 ) -> dict:
     """Compute exact Monte Carlo ACE_hat_l from Eq. (4) of arXiv:2509.16837v2.
 
-    Evaluates across OOD fault + disturbance scenarios (Lambda_check, d_check, x_d_check)
-    using Delta_l^(j) ~ N(0, rho^2 * I) applied to weight matrix W_l only, and selects
-    l* = argmin_l ACE_hat_l.
+    Uses paired Gaussian weight perturbations Delta_l^(j) ~ N(0, rho^2 * I) reused across
+    all OOD fault+disturbance scenarios (Lambda_check, d_check, x_d_check) to reduce
+    variance, and reports both point estimates and standard errors (SE = std / sqrt(N)).
     """
     rng = np.random.default_rng(seed)
     base_params = params or AgentParams()
@@ -106,43 +106,63 @@ def compute_interventional_attribution(
         for loss in (0.50, 1.00)
     ]
 
-    ace_per_thr = np.zeros((4, 3), dtype=np.float64)
-    counts = np.zeros(4, dtype=np.int32)
+    # Pre-draw paired perturbations per layer: Delta_l^(j) ~ N(0, rho^2 * I)
+    paired_deltas = [
+        rng.normal(0.0, rho, size=(n_perturbations,) + mlp.weights[l].shape)
+        for l in range(3)
+    ]
 
-    for fault in test_faults:
+    # Baseline unperturbed rollout error per fault scenario
+    e_base_list = np.zeros(len(test_faults), dtype=np.float64)
+    for f_idx, fault in enumerate(test_faults):
         mlp.reset_to_nominal()
-        e_base = _rollout_error_norm(mlp, fault, duration=3.5, params=ood_params, formation=formation)
-        t_idx = fault.thruster_idx
-        counts[t_idx] += 1
+        e_base_list[f_idx] = _rollout_error_norm(
+            mlp, fault, duration=3.5, params=ood_params, formation=formation
+        )
 
-        for l in range(3):
-            diffs = np.zeros(n_perturbations, dtype=np.float64)
-            w_shape = mlp.weights[l].shape
-            for j in range(n_perturbations):
-                # Exact Eq. (4) intervention: Delta_l^(j) ~ N(0, rho_l^2 * I) on W_l only
-                delta_w = rng.normal(0.0, rho, size=w_shape)
-                mlp.reset_to_nominal()
-                mlp.weights[l] = mlp.nominal_weights[l] + delta_w
-                e_do = _rollout_error_norm(mlp, fault, duration=3.5, params=ood_params, formation=formation)
-                diffs[j] = e_do - e_base
+    # diffs[l, j, f_idx] = ||e_f(W_l + Delta_l^(j))|| - ||e_f(W_l)||
+    diffs = np.zeros((3, n_perturbations, len(test_faults)), dtype=np.float64)
+    for l in range(3):
+        for j in range(n_perturbations):
+            mlp.reset_to_nominal()
+            mlp.weights[l] = mlp.nominal_weights[l] + paired_deltas[l][j]
+            for f_idx, fault in enumerate(test_faults):
+                e_do = _rollout_error_norm(
+                    mlp, fault, duration=3.5, params=ood_params, formation=formation
+                )
+                diffs[l, j, f_idx] = e_do - e_base_list[f_idx]
 
-            ace_per_thr[t_idx, l] += float(np.mean(diffs))
+    # Paired per-perturbation averages (shape: (3, N)) for honest standard errors
+    overall_samples = np.mean(diffs, axis=2)  # average across all 8 fault scenarios per draw j
+    overall_ace = np.mean(overall_samples, axis=1)
+    overall_se = np.std(overall_samples, axis=1, ddof=1) / np.sqrt(n_perturbations)
 
-    ace_per_thr /= counts[:, None]
-    overall_ace = np.mean(ace_per_thr, axis=0)
+    ace_per_thr = np.zeros((4, 3), dtype=np.float64)
+    se_per_thr = np.zeros((4, 3), dtype=np.float64)
+    for t_idx in range(4):
+        f_indices = [i for i, flt in enumerate(test_faults) if flt.thruster_idx == t_idx]
+        thr_samples = np.mean(diffs[:, :, f_indices], axis=2)  # (3, N)
+        ace_per_thr[t_idx] = np.mean(thr_samples, axis=1)
+        se_per_thr[t_idx] = np.std(thr_samples, axis=1, ddof=1) / np.sqrt(n_perturbations)
+
     selected_layer = int(np.argmin(overall_ace))
     selected_per_thr = [int(np.argmin(ace_per_thr[t])) for t in range(4)]
 
     result = {
-        "method": "exact_eq4_arxiv_2509_16837v2_mc_ace",
+        "method": "exact_eq4_arxiv_2509_16837v2_mc_ace_paired",
         "reference": "Taheri, Chung, & Hadaegh (2026), arXiv:2509.16837v2 Eq. (4)",
         "rho": rho,
-        "n_perturbations_per_fault": n_perturbations,
+        "n_perturbations": n_perturbations,
+        "paired_seeds": True,
         "overall_causal_scores": [round(float(x), 6) for x in overall_ace],
+        "overall_causal_se": [round(float(x), 6) for x in overall_se],
         "selected_layer": selected_layer,
         "selected_layer_per_thruster": selected_per_thr,
         "per_thruster_scores": {
             f"T{t}": [round(float(x), 6) for x in ace_per_thr[t]] for t in range(4)
+        },
+        "per_thruster_se": {
+            f"T{t}": [round(float(x), 6) for x in se_per_thr[t]] for t in range(4)
         },
     }
 
@@ -151,10 +171,13 @@ def compute_interventional_attribution(
     save_path.write_text(json.dumps(result, indent=2), encoding="utf-8")
 
     if verbose:
-        print(f"\nExact Eq. (4) arXiv:2509.16837v2 Monte Carlo ACE_hat_l (Delta_l ~ N(0, {rho}^2 I), N={n_perturbations}):")
+        print(
+            f"\nExact Eq. (4) arXiv:2509.16837v2 Paired MC ACE_hat_l "
+            f"(Delta_l ~ N(0, {rho}^2 I), N={n_perturbations}):"
+        )
         for l in range(3):
             mark = " <-- SELECTED (argmin)" if l == selected_layer else ""
-            print(f"  Layer {l + 1}: ACE_hat_{l + 1} = {overall_ace[l]:+.6f}{mark}")
+            print(f"  Layer {l + 1}: ACE_hat_{l + 1} = {overall_ace[l]:+.6f} +/- {overall_se[l]:.6f}{mark}")
         print(f"  Per-thruster argmin winners: {selected_per_thr}")
         print(f"Saved Eq. (4) ACE attribution profile -> {save_path}")
 

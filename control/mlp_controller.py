@@ -10,9 +10,9 @@ from env.dynamics import AgentParams, saturate_thrust
 
 
 class MLPController:
-    """3-layer MLP mapping 11-D body-frame tracking features to 4 thruster commands.
+    """3-layer MLP mapping 13-D body-frame tracking features to 4 thruster commands.
 
-    Architecture: 11 -> hidden_dim (tanh) -> hidden_dim (tanh) -> 4 (linear, clipped).
+    Architecture: 13 -> hidden_dim (tanh) -> hidden_dim (tanh) -> 4 (linear, clipped).
     Layer parameters are exposed explicitly as lists `weights` and `biases` so Phase 2's
     causality-guided online layer adapter can inspect per-layer sensitivities and apply
     bounded rank-1 / gradient updates directly with sub-millisecond latency.

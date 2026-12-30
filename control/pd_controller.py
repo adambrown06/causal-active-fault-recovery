@@ -23,7 +23,7 @@ def extract_body_features(
     ref_state: np.ndarray,
     ref_acc: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Compute translation- and heading-invariant 11-D body-frame control features.
+    """Compute body-frame 13-D control features (tracking errors, body velocity/accel, heading).
 
     Args:
         state: (..., 6) [px, py, psi, vx, vy, omega]
@@ -70,13 +70,13 @@ class PDController:
         self.gains = gains or PDGains()
         self.B_pinv = self.params.allocation_pinv
 
-    def compute_action(
+    def desired_wrench(
         self,
         state: np.ndarray,
         ref_state: np.ndarray,
         ref_acc: np.ndarray | None = None,
     ) -> np.ndarray:
-        """Compute thruster commands u in (..., 4) for single or batched agents."""
+        """Compute desired body-frame wrench [Fx_b, Fy_b, tau] for single or batched agents."""
         feats = extract_body_features(state, ref_state, ref_acc)
         ep_bx, ep_by = feats[..., 0], feats[..., 1]
         ev_bx, ev_by = feats[..., 2], feats[..., 3]
@@ -99,7 +99,15 @@ class PDController:
         fx_b = p.mass * (a_bx + g.kp_pos * ep_bx + g.kd_pos * ev_bx) + p.drag_lin * v_bx - dx_b
         fy_b = p.mass * (a_by + g.kp_pos * ep_by + g.kd_pos * ev_by) + p.drag_lin * v_by - dy_b
         tau = p.inertia * (alpha_ref + g.kp_yaw * e_psi + g.kd_yaw * e_omega) + p.drag_ang * omega
+        return np.stack([fx_b, fy_b, tau], axis=-1)
 
-        wrench = np.stack([fx_b, fy_b, tau], axis=-1)
+    def compute_action(
+        self,
+        state: np.ndarray,
+        ref_state: np.ndarray,
+        ref_acc: np.ndarray | None = None,
+    ) -> np.ndarray:
+        """Compute thruster commands u in (..., 4) for single or batched agents."""
+        wrench = self.desired_wrench(state, ref_state, ref_acc)
         u = np.einsum("ij,...j->...i", self.B_pinv, wrench)
-        return saturate_thrust(u, p.u_max)
+        return saturate_thrust(u, self.params.u_max)

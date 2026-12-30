@@ -1,4 +1,4 @@
-"""Generate publication-style 5-arm composite benchmark figure from 50-seed hidden-thruster CSV."""
+"""Generate publication-style 6-arm composite benchmark figure from 200-seed hidden-thruster CSV."""
 
 from __future__ import annotations
 
@@ -11,12 +11,13 @@ import matplotlib.pyplot as plt
 
 
 RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
-TRIALS_CSV = RESULTS_DIR / "ablation_trials_50seeds.csv"
+TRIALS_CSV = RESULTS_DIR / "ablation_trials_200seeds.csv"
 OUT_PNG = RESULTS_DIR / "benchmark_composite.png"
 
-ABLATION_ORDER = ["nominal", "passive_adaptive", "random_probing", "active_only", "integrated"]
+ABLATION_ORDER = ["nominal", "rls_alloc", "passive_adaptive", "random_probing", "active_only", "integrated"]
 ABLATION_LABELS = {
     "nominal": "Nominal\n(Frozen)",
+    "rls_alloc": "RLS +\nAlloc",
     "passive_adaptive": "Passive\nAdaptive",
     "random_probing": "Random\nProbing",
     "active_only": "Active Only\n(Frozen)",
@@ -24,13 +25,15 @@ ABLATION_LABELS = {
 }
 SHORT_LABELS = {
     "nominal": "Nominal (Fixed + Frozen)",
-    "passive_adaptive": "Passive Adaptive",
+    "rls_alloc": "RLS + Control Alloc (Classical)",
+    "passive_adaptive": "Passive Adaptive (Causal MLP)",
     "random_probing": "Random Probing + Causal",
     "active_only": "Active Only (MCTS + Frozen)",
     "integrated": "Integrated (MCTS + Causal)",
 }
 COLORS = {
     "nominal": "#6c757d",
+    "rls_alloc": "#d97706",
     "passive_adaptive": "#2a9d8f",
     "random_probing": "#8b5cf6",
     "active_only": "#e76f51",
@@ -121,13 +124,14 @@ def plot_composite(csv_path: Path = TRIALS_CSV, out_path: Path = OUT_PNG) -> Pat
             zorder=5,
         )
 
+    n_seeds = len(data["integrated"]["time_to_id"])
     ax.set_xscale("log")
     ax.set_xlim(0.08, 6.0)
     ax.set_ylim(-0.002, 0.125)
     ax.set_xlabel("Hidden-Thruster Localization Time (s, log, lower = better)")
     ax.set_ylabel("Post-Fault Formation RMSE (m, lower = better)")
-    ax.set_title("A. Dual-Control Tradeoff (50 Seeds, Shaded IQR)")
-    ax.legend(loc="upper left", frameon=True, facecolor="white", framealpha=0.92, fontsize=8.0)
+    ax.set_title(f"A. Dual-Control Tradeoff ({n_seeds} Seeds, Shaded IQR)")
+    ax.legend(loc="upper left", frameon=True, facecolor="white", framealpha=0.92, fontsize=7.6)
 
     # Panel B: Minimum Inter-Agent Clearance (d_min = 0.80 m)
     ax = axes[1]
@@ -160,17 +164,17 @@ def plot_composite(csv_path: Path = TRIALS_CSV, out_path: Path = OUT_PNG) -> Pat
         ax.scatter(x_pts, y_pts, color=c, alpha=0.35, s=15, edgecolors="none", zorder=3)
 
         viols = int(np.sum(data[abl]["violation"]))
-        tag = f"{viols}/50"
+        tag = f"{viols}/{n_seeds}"
         tag_color = "#b91c1c" if viols > 0 else "#047857"
-        ax.text(positions[idx], 0.752, tag, ha="center", va="top", fontsize=8.2, fontweight="bold", color=tag_color)
+        ax.text(positions[idx], 0.752, tag, ha="center", va="top", fontsize=7.8, fontweight="bold", color=tag_color)
 
     ax.axhline(0.80, color="#dc2626", linestyle="--", linewidth=1.7, zorder=4, label="Safety limit $d_{\\min} = 0.80$ m")
-    ax.axhspan(0.72, 0.80, color="#fecaca", alpha=0.28, zorder=1)
+    ax.axhspan(0.70, 0.80, color="#fecaca", alpha=0.28, zorder=1)
     ax.set_xticks(positions)
-    ax.set_xticklabels([ABLATION_LABELS[a] for a in ABLATION_ORDER], fontsize=8.0)
-    ax.set_ylim(0.72, 1.07)
+    ax.set_xticklabels([ABLATION_LABELS[a] for a in ABLATION_ORDER], fontsize=7.6)
+    ax.set_ylim(0.70, 1.07)
     ax.set_ylabel("Minimum Inter-Agent Clearance (m)")
-    ax.set_title("B. Formation Clearance & Violations (50 Seeds)")
+    ax.set_title(f"B. Formation Clearance & Violations ({n_seeds} Seeds)")
     ax.legend(loc="upper right", frameon=True, facecolor="white", framealpha=0.92, fontsize=8.0)
 
     # Panel C: Recovery Rate & Median Localization Time
@@ -200,14 +204,14 @@ def plot_composite(csv_path: Path = TRIALS_CSV, out_path: Path = OUT_PNG) -> Pat
         )
 
     ax.set_xticks(positions)
-    ax.set_xticklabels([ABLATION_LABELS[a] for a in ABLATION_ORDER], fontsize=8.0)
+    ax.set_xticklabels([ABLATION_LABELS[a] for a in ABLATION_ORDER], fontsize=7.6)
     ax.set_ylim(0, 120)
     ax.set_ylabel("Recovery Rate (% < 0.25 m, 0 violations)")
     ax.set_title("C. Recovery Rate & Median Fault ID Time")
 
     fig.suptitle(
-        "Hidden-Thruster Fault Recovery — 50-Seed × 5-Arm Benchmark (Lag-Free 50 Hz Ref, 30%–100% Loss)",
-        fontsize=12.0,
+        f"Agile Cross-Flow Hidden-Thruster Recovery — {n_seeds}-Seed × 6-Arm Benchmark (incl. Classical RLS + Alloc)",
+        fontsize=11.8,
         fontweight="bold",
         y=0.99,
     )

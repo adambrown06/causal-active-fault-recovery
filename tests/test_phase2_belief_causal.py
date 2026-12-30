@@ -77,7 +77,8 @@ def test_belief_filter_batch_update_shape_13_modes() -> None:
 
 def test_interventional_causal_attribution_profile_valid() -> None:
     prof = load_causal_attribution(DEFAULT_ATTRIBUTION_PATH)
-    assert prof["method"] == "exact_eq4_arxiv_2509_16837v2_mc_ace"
+    assert prof["method"] == "exact_eq4_arxiv_2509_16837v2_mc_ace_paired"
+    assert len(prof["overall_causal_se"]) == 3 and all(s > 0.0 for s in prof["overall_causal_se"])
     assert len(prof["overall_causal_scores"]) == 3
     assert prof["selected_layer"] in (0, 1, 2)
     assert len(prof["selected_layer_per_thruster"]) == 4

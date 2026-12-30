@@ -17,6 +17,7 @@ import numpy as np
 from control.causal_adapter import CausalAdapterConfig, CausalLayerAdapter
 from control.causal_attribution import DEFAULT_ATTRIBUTION_PATH, load_causal_attribution
 from control.mlp_controller import MLPController
+from control.rls_allocator import RLSAllocatorConfig, RLSControlAllocator
 from control.train_nominal_mlp import DEFAULT_WEIGHTS_PATH
 from env.dynamics import AgentParams
 from env.faults import FaultSpec, sample_fault
@@ -31,7 +32,14 @@ from planner.active_mcts import (
 from planner.belief_filter import BeliefFilterConfig, FaultBeliefFilter
 
 
-ABLATION_MODES = ("nominal", "passive_adaptive", "random_probing", "active_only", "integrated")
+ABLATION_MODES = (
+    "nominal",
+    "rls_alloc",
+    "passive_adaptive",
+    "random_probing",
+    "active_only",
+    "integrated",
+)
 
 
 @dataclass
@@ -114,6 +122,7 @@ def run_episode(
     if ablation not in ABLATION_MODES:
         raise ValueError(f"Unknown ablation '{ablation}'. Must be one of {ABLATION_MODES}.")
 
+    use_rls = ablation == "rls_alloc"
     use_mcts = ablation in ("active_only", "integrated")
     use_random_probe = ablation == "random_probing"
     use_adapt = ablation in ("passive_adaptive", "random_probing", "integrated")
@@ -152,6 +161,8 @@ def run_episode(
     # Hidden-thruster 13-mode Bayes filter (never receives fault.thruster_idx)
     bf = FaultBeliefFilter(agent_idx=0, params=params, cfg=belief_cfg)
     bf.reset()
+
+    rls_ctrl = RLSControlAllocator(params=params, cfg=RLSAllocatorConfig()) if use_rls else None
 
     mcts_planner = ActiveMCTSPlanner(
         agent_idx=0,
@@ -200,6 +211,8 @@ def run_episode(
         if step_idx % 5 == 0:
             u_avg = u_accum / max(u_count, 1)
             bf.update(obs[0], u_avg)
+            if rls_ctrl is not None:
+                rls_ctrl.update_estimate(obs[0], u_avg)
             u_accum[:] = 0.0
             u_count = 0
             if (not identified) and env.t >= fault.onset_time:
@@ -236,17 +249,21 @@ def run_episode(
             conf = float(np.clip(1.0 - bf.thruster_entropy / max_thr_ent, 0.0, 1.0))
 
             t0 = time.perf_counter()
-            u[0], diag = adapter.compute_action_and_adapt(
-                state=obs[0],
-                ref_state=ref_0,
-                ref_acc=ref_acc[0],
-                eta_est=eta_est,
-                belief_confidence=conf,
-                localized_thruster=bf.localized_thruster,
-                enable_adaptation=use_adapt,
-            )
+            if rls_ctrl is not None:
+                u[0] = rls_ctrl.compute_action(obs[0], ref_0, ref_acc[0])
+                last_selected_layer = -1
+            else:
+                u[0], diag = adapter.compute_action_and_adapt(
+                    state=obs[0],
+                    ref_state=ref_0,
+                    ref_acc=ref_acc[0],
+                    eta_est=eta_est,
+                    belief_confidence=conf,
+                    localized_thruster=bf.localized_thruster,
+                    enable_adaptation=use_adapt,
+                )
+                last_selected_layer = diag.selected_layer
             ctrl_lat_ms.append((time.perf_counter() - t0) * 1000.0)
-            last_selected_layer = diag.selected_layer
 
         u_accum += u[0]
         u_count += 1

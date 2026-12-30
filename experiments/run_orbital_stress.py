@@ -1,7 +1,7 @@
-"""50-seed Orbital Station-Keeping Stress Test (zero wind, low excitation, tight 0.92 m spacing).
+"""Zero-Wind Tight-Formation Station-Keeping Stress Test (0 N wind, low excitation, tight 0.92 m spacing).
 
-Tests the exact regime where Ragan et al. (2024) operates and where MCTS earns its compute:
-  1. Zero external wind (disturbance = 0) + gentle orbital cruise -> passive drift is slow to ID.
+Tests the low-excitation, tight-clearance regime where planned probing earns its compute:
+  1. Zero external wind (disturbance = 0) + gentle cruise -> passive drift is slow to ID.
   2. Tight formation spacing (0.92 m vs. d_min = 0.80 m) -> random probing risks clearance breaches,
      while clearance-aware Belief MCTS chooses safe yaw/outward probes.
 """
@@ -55,52 +55,23 @@ ORBITAL_MCTS = MCTSConfig(
 
 
 def ensure_orbital_models() -> None:
-    """Train zero-disturbance orbital MLP and calibrate its offline causal attribution if missing."""
+    """Train zero-wind nominal MLP and calibrate its offline causal attribution if missing."""
     if not ORBITAL_WEIGHTS.exists():
-        print("Training zero-disturbance orbital nominal MLP...")
-        # Temporarily pass orbital params via direct training
-        from control.train_nominal_mlp import generate_training_dataset
-
-        X, Y = generate_training_dataset(n_samples=24000, seed=101, params=ORBITAL_PARAMS)
-        n_train = int(0.9 * len(X))
-        X_tr, Y_tr, X_val, Y_val = X[:n_train], Y[:n_train], X[n_train:], Y[n_train:]
-
-        ctrl = MLPController(input_dim=13, hidden_dim=32, output_dim=4, params=ORBITAL_PARAMS, seed=101)
-        ctrl.set_normalization(X_tr.mean(axis=0), X_tr.std(axis=0))
-
-        m_w = [np.zeros_like(w) for w in ctrl.weights]
-        v_w = [np.zeros_like(w) for w in ctrl.weights]
-        m_b = [np.zeros_like(b) for b in ctrl.biases]
-        v_b = [np.zeros_like(b) for b in ctrl.biases]
-        step = 0
-        rng = np.random.default_rng(102)
-        for epoch in range(1, 81):
-            perm = rng.permutation(n_train)
-            lr_t = 3e-3 * (0.5 ** (epoch // 30))
-            for start in range(0, n_train, 256):
-                idx = perm[start : start + 256]
-                pred, cache = ctrl.forward(X_tr[idx], return_cache=True)
-                grad_w, grad_b = ctrl.backward_from_output_grad((2.0 / len(idx)) * (pred - Y_tr[idx]), cache)
-                step += 1
-                for i in range(3):
-                    m_w[i] = 0.9 * m_w[i] + 0.1 * grad_w[i]
-                    v_w[i] = 0.999 * v_w[i] + 0.001 * (grad_w[i] ** 2)
-                    ctrl.weights[i] -= lr_t * (m_w[i] / (1.0 - 0.9**step)) / (np.sqrt(v_w[i] / (1.0 - 0.999**step)) + 1e-8)
-                    m_b[i] = 0.9 * m_b[i] + 0.1 * grad_b[i]
-                    v_b[i] = 0.999 * v_b[i] + 0.001 * (grad_b[i] ** 2)
-                    ctrl.biases[i] -= lr_t * (m_b[i] / (1.0 - 0.9**step)) / (np.sqrt(v_b[i] / (1.0 - 0.999**step)) + 1e-8)
-
-        val_rmse = float(np.sqrt(np.mean((ctrl.forward(X_val) - Y_val) ** 2)))
-        ctrl.snapshot_nominal()
-        ctrl.save(ORBITAL_WEIGHTS)
-        print(f"Saved orbital MLP -> {ORBITAL_WEIGHTS} (val RMSE={val_rmse:.4f} N)")
+        print("Training zero-wind nominal MLP via train_nominal_mlp...")
+        _, val_rmse = train_nominal_mlp(
+            save_path=ORBITAL_WEIGHTS,
+            seed=101,
+            params=ORBITAL_PARAMS,
+            verbose=True,
+        )
+        print(f"Saved zero-wind MLP -> {ORBITAL_WEIGHTS} (val RMSE={val_rmse:.4f} N)")
 
     if not ORBITAL_ATTRIB.exists():
-        print("Calibrating exact Eq. (4) ACE causal attribution for orbital MLP...")
+        print("Calibrating exact Eq. (4) ACE causal attribution for zero-wind MLP (N=120 paired seeds)...")
         compute_interventional_attribution(
             weights_path=ORBITAL_WEIGHTS,
             save_path=ORBITAL_ATTRIB,
-            n_perturbations=30,
+            n_perturbations=120,
             rho=0.03,
             params=ORBITAL_PARAMS,
             formation=ORBITAL_FORMATION,

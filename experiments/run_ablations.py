@@ -6,6 +6,7 @@ import argparse
 from concurrent.futures import ProcessPoolExecutor, as_completed
 import csv
 from dataclasses import asdict
+import math
 from pathlib import Path
 import time
 import numpy as np
@@ -16,6 +17,26 @@ from experiments.runner import ABLATION_MODES, EpisodeMetrics, run_episode
 RESULTS_DIR = Path(__file__).resolve().parent.parent / "results"
 
 
+def fisher_exact_two_sided(a: int, b: int, c: int, d: int) -> float:
+    """Exact two-sided Fisher's exact test p-value for a 2x2 table [[a, b], [c, d]]."""
+    row1 = a + b
+    row2 = c + d
+    col1 = a + c
+    total = row1 + row2
+    if total == 0:
+        return 1.0
+    denom = math.comb(total, col1)
+
+    def _prob(x: int) -> float:
+        return (math.comb(row1, x) * math.comb(row2, col1 - x)) / denom
+
+    p_obs = _prob(a)
+    lo = max(0, col1 - row2)
+    hi = min(row1, col1)
+    p_val = sum(_prob(x) for x in range(lo, hi + 1) if _prob(x) <= p_obs + 1e-12)
+    return float(min(1.0, p_val))
+
+
 def _run_job(args: tuple[str, int]) -> EpisodeMetrics:
     ablation, seed = args
     res = run_episode(ablation=ablation, seed=seed, record_trace=False)
@@ -24,7 +45,11 @@ def _run_job(args: tuple[str, int]) -> EpisodeMetrics:
 
 
 def summarize_results(rows: list[EpisodeMetrics]) -> list[dict[str, float | int | str]]:
-    """Compute per-ablation summary statistics across all seeds."""
+    """Compute per-ablation summary statistics (medians, IQRs, and Fisher p-values)."""
+    int_rows = [r for r in rows if r.ablation == "integrated"]
+    int_viols = sum(1 for r in int_rows if r.clearance_violation)
+    int_safe = len(int_rows) - int_viols
+
     summary = []
     for abl in ABLATION_MODES:
         sub = [r for r in rows if r.ablation == abl]
@@ -35,24 +60,31 @@ def summarize_results(rows: list[EpisodeMetrics]) -> list[dict[str, float | int 
         a0_rmse = np.array([r.agent0_rmse_m for r in sub])
         clr = np.array([r.min_clearance_m for r in sub])
         viols = int(sum(1 for r in sub if r.clearance_violation))
+        safe = len(sub) - viols
         rec_pct = 100.0 * float(np.mean([1.0 if r.recovered else 0.0 for r in sub]))
         id_pct = 100.0 * float(np.mean([1.0 if r.identified else 0.0 for r in sub]))
         p_lat = np.array([r.planner_p95_ms for r in sub])
         c_lat = np.array([r.controller_p95_ms for r in sub])
+        p_fisher = fisher_exact_two_sided(viols, safe, int_viols, int_safe) if int_rows else 1.0
 
         summary.append(
             {
                 "ablation": abl,
                 "n_seeds": len(sub),
                 "time_to_id_median_s": float(np.median(t_id)),
+                "time_to_id_q25_s": float(np.percentile(t_id, 25)),
+                "time_to_id_q75_s": float(np.percentile(t_id, 75)),
                 "time_to_id_iqr_s": float(np.percentile(t_id, 75) - np.percentile(t_id, 25)),
                 "identified_pct": id_pct,
                 "formation_rmse_median_m": float(np.median(f_rmse)),
+                "formation_rmse_q25_m": float(np.percentile(f_rmse, 25)),
+                "formation_rmse_q75_m": float(np.percentile(f_rmse, 75)),
                 "formation_rmse_mean_m": float(np.mean(f_rmse)),
                 "agent0_rmse_median_m": float(np.median(a0_rmse)),
                 "min_clearance_worst_m": float(np.min(clr)),
                 "min_clearance_median_m": float(np.median(clr)),
                 "clearance_violations": viols,
+                "fisher_p_vs_integrated": p_fisher,
                 "recovery_rate_pct": rec_pct,
                 "planner_p95_ms": float(np.percentile(p_lat, 95)),
                 "controller_p95_ms": float(np.percentile(c_lat, 95)),

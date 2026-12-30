@@ -11,6 +11,7 @@ from env.dynamics import AgentParams, wrap_angle
 
 
 DEFAULT_WEIGHTS_PATH = Path(__file__).resolve().parent / "weights" / "nominal_mlp.npz"
+ZERO_WIND_WEIGHTS_PATH = Path(__file__).resolve().parent / "weights" / "orbital_mlp.npz"
 
 
 def generate_training_dataset(
@@ -82,10 +83,11 @@ def train_nominal_mlp(
     batch_size: int = 256,
     lr: float = 3e-3,
     seed: int = 42,
+    params: AgentParams | None = None,
     verbose: bool = True,
 ) -> tuple[MLPController, float]:
     """Train a 3-layer MLP to imitate the nominal PD expert using Adam."""
-    params = AgentParams()
+    params = params or AgentParams()
     X, Y = generate_training_dataset(n_samples=n_samples, seed=seed, params=params)
 
     # 90/10 train/val split
@@ -144,5 +146,20 @@ def train_nominal_mlp(
 
 
 if __name__ == "__main__":
-    _, rmse = train_nominal_mlp()
-    print(f"Saved nominal MLP weights to {DEFAULT_WEIGHTS_PATH} (val RMSE={rmse:.4f} N)")
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Train nominal 3-layer MLP via PD imitation.")
+    parser.add_argument(
+        "--regime",
+        choices=("agile", "zero_wind"),
+        default="agile",
+        help="Training disturbance regime: 'agile' (1.77 N cross-flow) or 'zero_wind' (0 N).",
+    )
+    args = parser.parse_args()
+    if args.regime == "zero_wind":
+        zw_params = AgentParams(disturbance_x=0.0, disturbance_y=0.0)
+        _, rmse = train_nominal_mlp(save_path=ZERO_WIND_WEIGHTS_PATH, seed=101, params=zw_params)
+        print(f"Saved zero-wind nominal MLP weights to {ZERO_WIND_WEIGHTS_PATH} (val RMSE={rmse:.4f} N)")
+    else:
+        _, rmse = train_nominal_mlp(save_path=DEFAULT_WEIGHTS_PATH, seed=42)
+        print(f"Saved agile nominal MLP weights to {DEFAULT_WEIGHTS_PATH} (val RMSE={rmse:.4f} N)")
