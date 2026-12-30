@@ -1,40 +1,38 @@
 {
-  "method": "signed_monte_carlo_average_causal_effect_argmin",
-  "reference": "Taheri, Chung, & Hadaegh (2026), arXiv:2509.16837v2 (signed ACE, argmin selection)",
-  "perturbation_norm": 0.25,
-  "n_perturbations_per_fault": 20,
+  "method": "fault_directed_negative_ace_argmin",
+  "reference": "Inspired by Taheri, Chung, & Hadaegh (2026), arXiv:2509.16837v2 (negative ACE, argmin selection)",
   "overall_causal_scores": [
-    0.000857,
-    0.000109,
-    0.000282
+    -0.010439,
+    -0.012892,
+    -0.013033
   ],
-  "selected_layer": 1,
+  "selected_layer": 2,
   "selected_layer_per_thruster": [
-    1,
-    1,
-    1,
+    2,
+    2,
+    2,
     2
   ],
   "per_thruster_scores": {
     "T0": [
-      0.000917,
-      0.000532,
-      0.001451
+      -0.008881,
+      -0.00957,
+      -0.009742
     ],
     "T1": [
-      0.000455,
-      0.000172,
-      0.000766
+      -0.00105,
+      -0.001083,
+      -0.001088
     ],
     "T2": [
-      0.002007,
-      0.000132,
-      0.001441
+      -0.01686,
+      -0.020591,
+      -0.020947
     ],
     "T3": [
-      4.8e-05,
-      -0.0004,
-      -0.002531
+      -0.014966,
+      -0.020324,
+      -0.020355
     ]
   }
 }
